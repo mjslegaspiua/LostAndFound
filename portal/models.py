@@ -54,6 +54,28 @@ class LostFoundItem(models.Model):
         on_delete=models.CASCADE,
         related_name='reported_items',
     )
+    # Receiving fields (4.1)
+    received_at = models.DateTimeField(null=True, blank=True)
+    received_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='received_items',
+    )
+    turned_in_by = models.CharField(max_length=150, blank=True)
+    storage_location = models.CharField(max_length=150, blank=True)
+    # Releasing fields (4.2)
+    released_at = models.DateTimeField(null=True, blank=True)
+    released_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='released_items',
+    )
+    released_to_name = models.CharField(max_length=150, blank=True)
+    released_to_id = models.CharField(max_length=100, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -98,12 +120,22 @@ class ClaimRequest(models.Model):
         related_name='claims',
     )
     proof_description = models.TextField()
+    proof_image = models.ImageField(upload_to='claim_proofs/', blank=True, null=True)
     claim_code = models.CharField(max_length=20, unique=True, blank=True)
     status = models.CharField(
         max_length=20,
         choices=STATUS_CHOICES,
         default=STATUS_PENDING,
     )
+    reviewed_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='reviewed_claims',
+    )
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    verification_notes = models.TextField(blank=True)
     submitted_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -124,3 +156,51 @@ class ClaimRequest(models.Model):
 
     def __str__(self):
         return f'{self.claim_code} - {self.item.title} ({self.claimant.username})'
+
+
+class ItemActionLog(models.Model):
+    ACTION_CREATED = 'CREATED'
+    ACTION_UPDATED = 'UPDATED'
+    ACTION_DELETED = 'DELETED'
+    ACTION_STATUS_CHANGED = 'STATUS_CHANGED'
+    ACTION_RECEIVED = 'RECEIVED'
+    ACTION_RELEASED = 'RELEASED'
+    ACTION_CLAIM_VERIFIED = 'CLAIM_VERIFIED'
+    ACTION_CHOICES = [
+        (ACTION_CREATED, 'Added Item'),
+        (ACTION_UPDATED, 'Updated Item'),
+        (ACTION_DELETED, 'Deleted Item'),
+        (ACTION_STATUS_CHANGED, 'Changed Status'),
+        (ACTION_RECEIVED, 'Received Item'),
+        (ACTION_RELEASED, 'Released Item'),
+        (ACTION_CLAIM_VERIFIED, 'Claim Verified'),
+    ]
+
+    item = models.ForeignKey(
+        LostFoundItem,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='action_logs',
+    )
+    item_tracking_code = models.CharField(max_length=20)
+    item_title = models.CharField(max_length=150)
+    action = models.CharField(max_length=20, choices=ACTION_CHOICES)
+    actor = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='item_action_logs',
+    )
+    actor_username = models.CharField(max_length=150, blank=True)
+    old_data = models.JSONField(default=dict, blank=True)
+    new_data = models.JSONField(default=dict, blank=True)
+    summary = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f'{self.item_tracking_code} - {self.get_action_display()} by {self.actor_username or "system"}'

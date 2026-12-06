@@ -1,0 +1,794 @@
+{% extends "portal/base.html" %}
+
+{% block title %}Admin Panel{% endblock %}
+
+{% block extra_css %}
+<style>
+    .admin-tab-bar .nav-link {
+        color: var(--ua-navy);
+        background-color: var(--ua-surface);
+        border: 1px solid var(--ua-border);
+        font-weight: 500;
+        font-size: 0.88rem;
+        border-radius: 6px;
+        padding: 0.45rem 0.85rem;
+    }
+
+    .admin-tab-bar .nav-link:hover {
+        background-color: #EEF2F7;
+        color: var(--ua-navy);
+    }
+
+    .admin-tab-bar .nav-link.active {
+        background-color: var(--ua-navy);
+        border-color: var(--ua-navy);
+        color: #FFFFFF;
+    }
+
+    .proof-box {
+        background-color: #F8FAFC;
+        border: 1px solid var(--ua-border);
+        border-radius: 6px;
+        padding: 0.5rem 0.65rem;
+    }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center mb-4 gap-2">
+    <div>
+        <div class="d-flex align-items-center gap-2 mb-1">
+            <span class="badge" style="background-color: var(--ua-gold); color: #0B2545;">Admin Console</span>
+            <h1 class="h4 fw-semibold mb-0" style="color: var(--ua-navy);">Campus Lost &amp; Found Admin Panel</h1>
+        </div>
+        <p class="text-muted small mb-0">
+            Receive &amp; release items, verify ownership claims, review action history, and manage records.
+            <span class="ms-1 text-secondary">&bull; Auto-logout after {{ session_timeout_minutes }} min inactivity</span>
+        </p>
+    </div>
+    <div class="d-flex flex-wrap gap-2">
+        <a href="{% url 'admin_receive_item' %}" id="btn-receive-item" class="btn btn-navy btn-sm">
+            <i class="bi bi-box-arrow-in-down me-1"></i>Receive Item
+        </a>
+        <a href="{% url 'public_showcase' %}" class="btn btn-outline-primary btn-sm">
+            <i class="bi bi-eye me-1"></i>Public Showcase
+        </a>
+        <a href="{% url 'password_change' %}" class="btn btn-outline-secondary btn-sm">
+            <i class="bi bi-key me-1"></i>Change Password
+        </a>
+        <a href="{% url 'admin:index' %}" class="btn btn-outline-dark btn-sm">
+            <i class="bi bi-gear me-1"></i>Django Admin
+        </a>
+    </div>
+</div>
+
+<!-- Admin Dashboard KPI Row (2.1) -->
+<div class="row g-3 mb-4">
+    <div class="col-12 col-sm-6 col-lg-3">
+        <div class="portal-card kpi-border-gold p-3 h-100">
+            <div class="d-flex justify-content-between align-items-start">
+                <div>
+                    <div class="text-muted small fw-medium">Items in Storage</div>
+                    <div class="h3 fw-bold mb-0 mt-1" style="color: var(--ua-navy);">{{ in_storage_items }}</div>
+                    <div class="text-muted" style="font-size: 0.76rem;">{{ unclaimed_items }} unclaimed &bull; {{ pending_claims_count }} pending claims</div>
+                </div>
+                <i class="bi bi-archive fs-4" style="color: var(--ua-gold);"></i>
+            </div>
+        </div>
+    </div>
+    <div class="col-12 col-sm-6 col-lg-3">
+        <div class="portal-card kpi-border-navy p-3 h-100">
+            <div class="d-flex justify-content-between align-items-start">
+                <div>
+                    <div class="text-muted small fw-medium">Total Reported</div>
+                    <div class="h3 fw-bold mb-0 mt-1" style="color: var(--ua-navy);">{{ total_items }}</div>
+                    <div class="text-muted" style="font-size: 0.76rem;">All campus lost &amp; found records</div>
+                </div>
+                <i class="bi bi-box-seam fs-4 text-secondary opacity-75"></i>
+            </div>
+        </div>
+    </div>
+    <div class="col-12 col-sm-6 col-lg-3">
+        <div class="portal-card kpi-border-green p-3 h-100">
+            <div class="d-flex justify-content-between align-items-start">
+                <div>
+                    <div class="text-muted small fw-medium">Total Returned</div>
+                    <div class="h3 fw-bold mb-0 mt-1" style="color: var(--ua-navy);">{{ returned_items }}</div>
+                    <div class="text-muted" style="font-size: 0.76rem;">{{ approved_claims_count }} approved claims</div>
+                </div>
+                <i class="bi bi-patch-check fs-4 text-success opacity-75"></i>
+            </div>
+        </div>
+    </div>
+    <div class="col-12 col-sm-6 col-lg-3">
+        <div class="portal-card kpi-border-blue p-3 h-100">
+            <div class="d-flex justify-content-between align-items-start">
+                <div>
+                    <div class="text-muted small fw-medium">Unclaimed Items</div>
+                    <div class="h3 fw-bold mb-0 mt-1" style="color: var(--ua-navy);">{{ unclaimed_items }}</div>
+                    <div class="text-muted" style="font-size: 0.76rem;">{{ total_users }} accounts &bull; {{ total_categories }} categories</div>
+                </div>
+                <i class="bi bi-exclamation-circle fs-4 text-primary opacity-75"></i>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Admin Section Tabs -->
+<ul class="nav admin-tab-bar gap-2 mb-3">
+    <li class="nav-item">
+        <a id="tab-overview" class="nav-link {% if active_tab == 'overview' %}active{% endif %}" href="{% url 'admin_panel' %}?tab=overview">
+            <i class="bi bi-speedometer2 me-1"></i>Overview
+        </a>
+    </li>
+    <li class="nav-item">
+        <a id="tab-claims" class="nav-link {% if active_tab == 'claims' %}active{% endif %}" href="{% url 'admin_panel' %}?tab=claims">
+            <i class="bi bi-clipboard-check me-1"></i>Claim Verification
+            {% if pending_claims_count > 0 %}
+                <span class="badge bg-warning text-dark ms-1">{{ pending_claims_count }}</span>
+            {% endif %}
+        </a>
+    </li>
+    <li class="nav-item">
+        <a id="tab-items" class="nav-link {% if active_tab == 'items' %}active{% endif %}" href="{% url 'admin_panel' %}?tab=items">
+            <i class="bi bi-grid me-1"></i>Item Management
+            <span class="badge {% if active_tab == 'items' %}bg-light text-dark{% else %}text-bg-secondary{% endif %} ms-1">{{ total_items }}</span>
+        </a>
+    </li>
+    <li class="nav-item">
+        <a id="tab-history" class="nav-link {% if active_tab == 'history' %}active{% endif %}" href="{% url 'admin_panel' %}?tab=history">
+            <i class="bi bi-clock-history me-1"></i>Action History
+            <span class="badge {% if active_tab == 'history' %}bg-light text-dark{% else %}text-bg-secondary{% endif %} ms-1">{{ total_logs_count }}</span>
+        </a>
+    </li>
+    <li class="nav-item">
+        <a id="tab-categories" class="nav-link {% if active_tab == 'categories' %}active{% endif %}" href="{% url 'admin_panel' %}?tab=categories">
+            <i class="bi bi-tags me-1"></i>Categories
+            <span class="badge {% if active_tab == 'categories' %}bg-light text-dark{% else %}text-bg-secondary{% endif %} ms-1">{{ total_categories }}</span>
+        </a>
+    </li>
+    <li class="nav-item">
+        <a id="tab-users" class="nav-link {% if active_tab == 'users' %}active{% endif %}" href="{% url 'admin_panel' %}?tab=users">
+            <i class="bi bi-people me-1"></i>Users
+            <span class="badge {% if active_tab == 'users' %}bg-light text-dark{% else %}text-bg-secondary{% endif %} ms-1">{{ total_users }}</span>
+        </a>
+    </li>
+</ul>
+
+{% if active_tab == 'overview' %}
+    <div class="row g-4">
+        <div class="col-12 col-lg-6">
+            <div class="portal-card portal-card-accent p-3 h-100">
+                <div class="d-flex justify-content-between align-items-center mb-3">
+                    <h2 class="h6 fw-semibold mb-0" style="color: var(--ua-navy);">
+                        <i class="bi bi-plus-square me-1" style="color: var(--ua-gold);"></i>Recently Added Items
+                    </h2>
+                    <a href="{% url 'admin_panel' %}?tab=items" class="small text-decoration-none" style="color: var(--ua-navy);">Manage all</a>
+                </div>
+                <div class="table-responsive">
+                    <table class="table table-hover align-middle mb-0 small">
+                        <thead class="table-light">
+                            <tr>
+                                <th>Code</th>
+                                <th>Title</th>
+                                <th>Storage</th>
+                                <th>Status</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for item in recently_added_items %}
+                                <tr>
+                                    <td><code>{{ item.tracking_code }}</code></td>
+                                    <td>
+                                        <a href="{% url 'item_detail' item.pk %}" class="fw-medium text-decoration-none" style="color: var(--ua-navy);">
+                                            {{ item.title }}
+                                        </a>
+                                        <div class="text-muted" style="font-size: 0.74rem;">{{ item.created_at|date:"M d, Y g:i A" }}</div>
+                                    </td>
+                                    <td class="text-muted">{{ item.storage_location|default:item.location }}</td>
+                                    <td>
+                                        {% if item.status == 'RETURNED' %}
+                                            <span class="badge text-bg-success">Returned</span>
+                                        {% elif item.status == 'PENDING' %}
+                                            <span class="badge text-bg-warning text-dark">Pending</span>
+                                        {% else %}
+                                            <span class="badge text-bg-light border text-dark">Unclaimed</span>
+                                        {% endif %}
+                                    </td>
+                                </tr>
+                            {% empty %}
+                                <tr><td colspan="4" class="text-center text-muted py-3">No items recorded yet.</td></tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-12 col-lg-6">
+            <div class="portal-card portal-card-accent p-3 h-100">
+                <div class="d-flex justify-content-between align-items-center mb-3">
+                    <h2 class="h6 fw-semibold mb-0" style="color: var(--ua-navy);">
+                        <i class="bi bi-arrow-repeat me-1" style="color: var(--ua-gold);"></i>Recently Updated Records
+                    </h2>
+                    <a href="{% url 'admin_panel' %}?tab=history" class="small text-decoration-none" style="color: var(--ua-navy);">Action history</a>
+                </div>
+                <div class="table-responsive">
+                    <table class="table table-hover align-middle mb-0 small">
+                        <thead class="table-light">
+                            <tr>
+                                <th>Code</th>
+                                <th>Title</th>
+                                <th>Updated</th>
+                                <th class="text-end">Action</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for item in recently_updated_items %}
+                                <tr>
+                                    <td><code>{{ item.tracking_code }}</code></td>
+                                    <td>
+                                        <a href="{% url 'item_detail' item.pk %}" class="fw-medium text-decoration-none" style="color: var(--ua-navy);">
+                                            {{ item.title }}
+                                        </a>
+                                    </td>
+                                    <td class="text-muted">{{ item.updated_at|date:"M d, Y g:i A" }}</td>
+                                    <td class="text-end">
+                                        {% if item.status != 'RETURNED' %}
+                                            <a href="{% url 'admin_release_item' item.pk %}" class="btn btn-outline-success btn-sm">Release</a>
+                                        {% else %}
+                                            <a href="{% url 'item_detail' item.pk %}" class="btn btn-outline-secondary btn-sm">View</a>
+                                        {% endif %}
+                                    </td>
+                                </tr>
+                            {% empty %}
+                                <tr><td colspan="4" class="text-center text-muted py-3">No updates recorded yet.</td></tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+
+{% elif active_tab == 'claims' %}
+    <div class="portal-card portal-card-accent p-3">
+        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+            <h2 class="h6 fw-semibold mb-0" style="color: var(--ua-navy);">
+                <i class="bi bi-shield-check me-1" style="color: var(--ua-gold);"></i>Ownership Verification Queue
+            </h2>
+            <form method="get" action="{% url 'admin_panel' %}" class="d-flex flex-wrap gap-2">
+                <input type="hidden" name="tab" value="claims">
+                <input
+                    type="text"
+                    name="cq"
+                    value="{{ claim_query }}"
+                    class="form-control form-control-sm"
+                    style="min-width: 210px;"
+                    placeholder="Search claim code, item, user..."
+                >
+                <select name="claim_status" class="form-select form-select-sm" style="width: auto;">
+                    <option value="">All Statuses</option>
+                    {% for value, label in claim_status_choices %}
+                        <option value="{{ value }}" {% if claim_status == value %}selected{% endif %}>{{ label }}</option>
+                    {% endfor %}
+                </select>
+                <button type="submit" class="btn btn-navy btn-sm">Filter</button>
+                {% if claim_query or claim_status %}
+                    <a href="{% url 'admin_panel' %}?tab=claims" class="btn btn-outline-secondary btn-sm">Reset</a>
+                {% endif %}
+            </form>
+        </div>
+
+        <div class="table-responsive">
+            <table class="table table-hover align-middle mb-0 small">
+                <thead class="table-light">
+                    <tr>
+                        <th>Claim Code</th>
+                        <th>Item</th>
+                        <th>Claimant</th>
+                        <th style="min-width: 280px;">Verification Comparison</th>
+                        <th>Result / Status</th>
+                        <th>Submitted</th>
+                        <th class="text-end">Decision</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for claim in claims %}
+                        <tr>
+                            <td><code>{{ claim.claim_code }}</code></td>
+                            <td>
+                                <a href="{% url 'item_detail' claim.item.pk %}" class="fw-medium text-decoration-none d-block" style="color: var(--ua-navy);">
+                                    {{ claim.item.title }}
+                                </a>
+                                <span class="text-muted" style="font-size: 0.76rem;">
+                                    <code>{{ claim.item.tracking_code }}</code> &bull; {{ claim.item.category.name }}
+                                </span>
+                            </td>
+                            <td>
+                                <div class="fw-medium">{{ claim.claimant.username }}</div>
+                                {% if claim.claimant.email %}
+                                    <div class="text-muted" style="font-size: 0.76rem;">{{ claim.claimant.email }}</div>
+                                {% endif %}
+                            </td>
+                            <td>
+                                <div class="proof-box mb-1">
+                                    <div class="text-muted" style="font-size: 0.72rem;">Prompt: {{ claim.item.verification_hint }}</div>
+                                    <div class="text-dark mt-1">{{ claim.proof_description }}</div>
+                                    {% if claim.proof_image %}
+                                        <div class="mt-2">
+                                            <a href="{{ claim.proof_image.url }}" target="_blank" rel="noopener" class="small text-decoration-none">
+                                                <i class="bi bi-image me-1"></i>View Proof Photo
+                                            </a>
+                                        </div>
+                                    {% endif %}
+                                </div>
+                                {% if claim.verification_notes %}
+                                    <div class="text-muted" style="font-size: 0.74rem;">Notes: {{ claim.verification_notes }}</div>
+                                {% endif %}
+                            </td>
+                            <td>
+                                {% if claim.status == 'APPROVED' %}
+                                    <span class="badge text-bg-success">Approved</span>
+                                {% elif claim.status == 'REJECTED' %}
+                                    <span class="badge text-bg-danger">Rejected</span>
+                                {% else %}
+                                    <span class="badge text-bg-warning text-dark">Pending Review</span>
+                                {% endif %}
+                                {% if claim.reviewed_by %}
+                                    <div class="text-muted mt-1" style="font-size: 0.72rem;">
+                                        By {{ claim.reviewed_by.username }}
+                                    </div>
+                                {% endif %}
+                            </td>
+                            <td class="text-muted">{{ claim.submitted_at|date:"M d, Y g:i A" }}</td>
+                            <td class="text-end">
+                                {% if claim.status == 'PENDING' %}
+                                    <div class="d-flex flex-column gap-1 align-items-end">
+                                        <form method="post" action="{% url 'claim_update_status' claim.pk %}" class="d-flex gap-1 m-0">
+                                            {% csrf_token %}
+                                            <input type="hidden" name="status" value="APPROVED">
+                                            <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                                            <input type="text" name="released_to_id" class="form-control form-control-sm" style="width: 115px;" placeholder="Claimer ID (opt)">
+                                            <button type="submit" id="admin-approve-claim-{{ claim.pk }}" class="btn btn-success btn-sm">
+                                                <i class="bi bi-check-lg me-1"></i>Approve
+                                            </button>
+                                        </form>
+                                        <form method="post" action="{% url 'claim_update_status' claim.pk %}" class="d-flex gap-1 m-0">
+                                            {% csrf_token %}
+                                            <input type="hidden" name="status" value="REJECTED">
+                                            <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                                            <input type="text" name="verification_notes" class="form-control form-control-sm" style="width: 115px;" placeholder="Reason (opt)">
+                                            <button type="submit" id="admin-reject-claim-{{ claim.pk }}" class="btn btn-outline-danger btn-sm">
+                                                <i class="bi bi-x-lg me-1"></i>Reject
+                                            </button>
+                                        </form>
+                                    </div>
+                                {% else %}
+                                    <a href="{% url 'item_detail' claim.item.pk %}" class="btn btn-outline-secondary btn-sm">
+                                        View Item
+                                    </a>
+                                {% endif %}
+                            </td>
+                        </tr>
+                    {% empty %}
+                        <tr>
+                            <td colspan="7" class="text-center text-muted py-4">
+                                No claim requests match the current filter.
+                            </td>
+                        </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+{% elif active_tab == 'items' %}
+    <div class="portal-card portal-card-accent p-3">
+        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+            <h2 class="h6 fw-semibold mb-0" style="color: var(--ua-navy);">
+                <i class="bi bi-box-seam me-1" style="color: var(--ua-gold);"></i>Campus Inventory Management
+            </h2>
+            <div class="d-flex flex-wrap gap-2">
+                <a href="{% url 'admin_receive_item' %}" class="btn btn-outline-success btn-sm">
+                    <i class="bi bi-box-arrow-in-down me-1"></i>Receive New Item
+                </a>
+                <form method="get" action="{% url 'admin_panel' %}" class="d-flex flex-wrap gap-2">
+                    <input type="hidden" name="tab" value="items">
+                    <input
+                        type="text"
+                        name="iq"
+                        value="{{ item_query }}"
+                        class="form-control form-control-sm"
+                        style="min-width: 180px;"
+                        placeholder="Search code, title, storage..."
+                    >
+                    <select name="icategory" class="form-select form-select-sm" style="width: auto;">
+                        <option value="">All Categories</option>
+                        {% for cat in categories %}
+                            <option value="{{ cat.pk }}" {% if item_category == cat.pk|stringformat:"s" %}selected{% endif %}>{{ cat.name }}</option>
+                        {% endfor %}
+                    </select>
+                    <select name="ireport_type" class="form-select form-select-sm" style="width: auto;">
+                        <option value="">All Types</option>
+                        {% for value, label in item_report_type_choices %}
+                            <option value="{{ value }}" {% if item_report_type == value %}selected{% endif %}>{{ label }}</option>
+                        {% endfor %}
+                    </select>
+                    <select name="istatus" class="form-select form-select-sm" style="width: auto;">
+                        <option value="">All Statuses</option>
+                        {% for value, label in item_status_choices %}
+                            <option value="{{ value }}" {% if item_status == value %}selected{% endif %}>{{ label }}</option>
+                        {% endfor %}
+                    </select>
+                    <button type="submit" class="btn btn-navy btn-sm">Filter</button>
+                    {% if item_query or item_category or item_report_type or item_status %}
+                        <a href="{% url 'admin_panel' %}?tab=items" class="btn btn-outline-secondary btn-sm">Reset</a>
+                    {% endif %}
+                </form>
+            </div>
+        </div>
+
+        <div class="table-responsive">
+            <table class="table table-hover align-middle mb-0 small">
+                <thead class="table-light">
+                    <tr>
+                        <th>Code</th>
+                        <th>Item</th>
+                        <th>Category</th>
+                        <th>Storage / Custody</th>
+                        <th>Type</th>
+                        <th>Claims</th>
+                        <th>Status</th>
+                        <th class="text-end">Admin Actions</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for item in items %}
+                        <tr>
+                            <td><code>{{ item.tracking_code }}</code></td>
+                            <td>
+                                <a href="{% url 'item_detail' item.pk %}" class="fw-medium text-decoration-none d-block" style="color: var(--ua-navy);">
+                                    {{ item.title }}
+                                </a>
+                                <span class="text-muted" style="font-size: 0.76rem;">
+                                    {{ item.location }} &bull; {{ item.date_reported|date:"M d, Y" }}
+                                </span>
+                            </td>
+                            <td>{{ item.category.name }}</td>
+                            <td class="text-muted">
+                                {% if item.storage_location %}
+                                    <div class="text-dark">{{ item.storage_location }}</div>
+                                {% endif %}
+                                <div style="font-size: 0.74rem;">
+                                    {% if item.received_by %}Rx: {{ item.received_by.username }}{% else %}By: {{ item.reported_by.username }}{% endif %}
+                                </div>
+                            </td>
+                            <td>
+                                {% if item.report_type == 'FOUND' %}
+                                    <span class="badge text-bg-primary">Found</span>
+                                {% else %}
+                                    <span class="badge text-bg-secondary">Lost</span>
+                                {% endif %}
+                            </td>
+                            <td>
+                                {% if item.pending_claims_total > 0 %}
+                                    <span class="badge text-bg-warning text-dark">{{ item.pending_claims_total }} pending</span>
+                                {% elif item.claims_total > 0 %}
+                                    <span class="text-muted">{{ item.claims_total }} total</span>
+                                {% else %}
+                                    <span class="text-muted">None</span>
+                                {% endif %}
+                            </td>
+                            <td>
+                                <form method="post" action="{% url 'admin_item_status' item.pk %}" class="d-flex align-items-center gap-1 m-0">
+                                    {% csrf_token %}
+                                    <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                                    <select name="status" class="form-select form-select-sm" style="width: auto;" onchange="this.form.submit()">
+                                        {% for value, label in item_status_choices %}
+                                            <option value="{{ value }}" {% if item.status == value %}selected{% endif %}>{{ label }}</option>
+                                        {% endfor %}
+                                    </select>
+                                </form>
+                            </td>
+                            <td class="text-end">
+                                <div class="d-inline-flex gap-1">
+                                    {% if item.status != 'RETURNED' %}
+                                        <a href="{% url 'admin_release_item' item.pk %}" class="btn btn-outline-success btn-sm" title="Release Item">
+                                            <i class="bi bi-box-arrow-up-right"></i>
+                                        </a>
+                                    {% endif %}
+                                    <a href="{% url 'item_detail' item.pk %}" class="btn btn-outline-secondary btn-sm" title="View &amp; QR">
+                                        <i class="bi bi-qr-code"></i>
+                                    </a>
+                                    <a href="{% url 'item_update' item.pk %}" class="btn btn-outline-primary btn-sm" title="Edit">
+                                        <i class="bi bi-pencil-square"></i>
+                                    </a>
+                                    <a href="{% url 'item_delete' item.pk %}" class="btn btn-outline-danger btn-sm" title="Delete">
+                                        <i class="bi bi-trash"></i>
+                                    </a>
+                                </div>
+                            </td>
+                        </tr>
+                    {% empty %}
+                        <tr>
+                            <td colspan="8" class="text-center text-muted py-4">
+                                No items match the current filter.
+                            </td>
+                        </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+{% elif active_tab == 'history' %}
+    <div class="portal-card portal-card-accent p-3">
+        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+            <h2 class="h6 fw-semibold mb-0" style="color: var(--ua-navy);">
+                <i class="bi bi-clock-history me-1" style="color: var(--ua-gold);"></i>Item Action History (Audit Log)
+            </h2>
+            <form method="get" action="{% url 'admin_panel' %}" class="d-flex flex-wrap gap-2">
+                <input type="hidden" name="tab" value="history">
+                <input
+                    type="text"
+                    name="hq"
+                    value="{{ history_query }}"
+                    class="form-control form-control-sm"
+                    style="min-width: 210px;"
+                    placeholder="Search code, actor, summary..."
+                >
+                <select name="haction" class="form-select form-select-sm" style="width: auto;">
+                    <option value="">All Actions</option>
+                    {% for value, label in history_action_choices %}
+                        <option value="{{ value }}" {% if history_action == value %}selected{% endif %}>{{ label }}</option>
+                    {% endfor %}
+                </select>
+                <button type="submit" class="btn btn-navy btn-sm">Filter</button>
+                {% if history_query or history_action %}
+                    <a href="{% url 'admin_panel' %}?tab=history" class="btn btn-outline-secondary btn-sm">Reset</a>
+                {% endif %}
+            </form>
+        </div>
+
+        <div class="table-responsive">
+            <table class="table table-hover align-middle mb-0 small">
+                <thead class="table-light">
+                    <tr>
+                        <th>Date &amp; Time</th>
+                        <th>Actor</th>
+                        <th>Action</th>
+                        <th>Item</th>
+                        <th style="min-width: 260px;">Old vs. New Information</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for log in action_logs %}
+                        <tr>
+                            <td class="text-muted text-nowrap">{{ log.created_at|date:"M d, Y g:i:s A" }}</td>
+                            <td class="fw-medium">{{ log.actor_username }}</td>
+                            <td><span class="badge text-bg-light border text-dark">{{ log.get_action_display }}</span></td>
+                            <td>
+                                {% if log.item %}
+                                    <a href="{% url 'item_detail' log.item.pk %}" class="fw-medium text-decoration-none" style="color: var(--ua-navy);">
+                                        <code>{{ log.item_tracking_code }}</code> {{ log.item_title }}
+                                    </a>
+                                {% else %}
+                                    <code>{{ log.item_tracking_code }}</code> {{ log.item_title }}
+                                    <span class="text-muted">(Deleted)</span>
+                                {% endif %}
+                                {% if log.summary %}
+                                    <div class="text-muted" style="font-size: 0.76rem;">{{ log.summary }}</div>
+                                {% endif %}
+                            </td>
+                            <td>
+                                {% if log.old_data %}
+                                    <div class="mb-1">
+                                        <span class="badge text-bg-secondary me-1">Old</span>
+                                        {% for key, val in log.old_data.items %}
+                                            <span class="me-2"><strong>{{ key }}:</strong> {{ val|default:"—" }}</span>
+                                        {% endfor %}
+                                    </div>
+                                {% endif %}
+                                {% if log.new_data %}
+                                    <div>
+                                        <span class="badge text-bg-primary me-1">New</span>
+                                        {% for key, val in log.new_data.items %}
+                                            <span class="me-2"><strong>{{ key }}:</strong> {{ val|default:"—" }}</span>
+                                        {% endfor %}
+                                    </div>
+                                {% endif %}
+                                {% if not log.old_data and not log.new_data %}
+                                    <span class="text-muted">—</span>
+                                {% endif %}
+                            </td>
+                        </tr>
+                    {% empty %}
+                        <tr>
+                            <td colspan="5" class="text-center text-muted py-4">No action history recorded yet.</td>
+                        </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+{% elif active_tab == 'categories' %}
+    <div class="row g-4">
+        <div class="col-12 col-lg-8">
+            <div class="portal-card portal-card-accent p-3">
+                <h2 class="h6 fw-semibold mb-3" style="color: var(--ua-navy);">
+                    <i class="bi bi-tags me-1" style="color: var(--ua-gold);"></i>Item Categories
+                </h2>
+                <div class="table-responsive">
+                    <table class="table table-hover align-middle mb-0 small">
+                        <thead class="table-light">
+                            <tr>
+                                <th>Category Name</th>
+                                <th>Description</th>
+                                <th class="text-center">Items</th>
+                                <th class="text-end">Action</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for category in categories %}
+                                <tr>
+                                    <td class="fw-medium" style="color: var(--ua-navy);">{{ category.name }}</td>
+                                    <td class="text-muted">{{ category.description|default:"—" }}</td>
+                                    <td class="text-center">
+                                        <span class="badge text-bg-light border text-dark">{{ category.item_count }}</span>
+                                    </td>
+                                    <td class="text-end">
+                                        {% if category.item_count == 0 %}
+                                            <form method="post" action="{% url 'admin_category_delete' category.pk %}" class="m-0">
+                                                {% csrf_token %}
+                                                <button type="submit" id="btn-delete-category-{{ category.pk }}" class="btn btn-outline-danger btn-sm">
+                                                    <i class="bi bi-trash me-1"></i>Delete
+                                                </button>
+                                            </form>
+                                        {% else %}
+                                            <span class="text-muted" style="font-size: 0.76rem;">In use</span>
+                                        {% endif %}
+                                    </td>
+                                </tr>
+                            {% empty %}
+                                <tr>
+                                    <td colspan="4" class="text-center text-muted py-4">No categories found.</td>
+                                </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-12 col-lg-4">
+            <div class="portal-card portal-card-accent p-3">
+                <h2 class="h6 fw-semibold mb-3" style="color: var(--ua-navy);">
+                    <i class="bi bi-plus-circle me-1" style="color: var(--ua-gold);"></i>Add Category
+                </h2>
+                <form method="post" action="{% url 'admin_category_create' %}">
+                    {% csrf_token %}
+                    <div class="mb-3">
+                        <label for="id_category_name" class="form-label small fw-medium">Category Name</label>
+                        {{ category_form.name }}
+                    </div>
+                    <div class="mb-3">
+                        <label for="id_category_description" class="form-label small fw-medium">Description</label>
+                        {{ category_form.description }}
+                    </div>
+                    <div class="d-grid">
+                        <button type="submit" id="btn-add-category" class="btn btn-navy btn-sm">
+                            <i class="bi bi-plus-lg me-1"></i>Create Category
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+
+{% elif active_tab == 'users' %}
+    <div class="portal-card portal-card-accent p-3">
+        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+            <h2 class="h6 fw-semibold mb-0" style="color: var(--ua-navy);">
+                <i class="bi bi-people me-1" style="color: var(--ua-gold);"></i>Portal User Accounts
+            </h2>
+            <form method="get" action="{% url 'admin_panel' %}" class="d-flex flex-wrap gap-2">
+                <input type="hidden" name="tab" value="users">
+                <input
+                    type="text"
+                    name="uq"
+                    value="{{ user_query }}"
+                    class="form-control form-control-sm"
+                    style="min-width: 220px;"
+                    placeholder="Search username, name, email..."
+                >
+                <button type="submit" class="btn btn-navy btn-sm">Search</button>
+                {% if user_query %}
+                    <a href="{% url 'admin_panel' %}?tab=users" class="btn btn-outline-secondary btn-sm">Reset</a>
+                {% endif %}
+            </form>
+        </div>
+
+        <div class="table-responsive">
+            <table class="table table-hover align-middle mb-0 small">
+                <thead class="table-light">
+                    <tr>
+                        <th>User</th>
+                        <th>Email</th>
+                        <th>Role</th>
+                        <th>Status</th>
+                        <th>Activity</th>
+                        <th>Joined</th>
+                        <th class="text-end">Access Control</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for account in users %}
+                        <tr>
+                            <td>
+                                <div class="fw-medium" style="color: var(--ua-navy);">
+                                    {{ account.username }}
+                                    {% if account.pk == user.pk %}
+                                        <span class="badge text-bg-light border text-muted ms-1">You</span>
+                                    {% endif %}
+                                </div>
+                                {% if account.get_full_name %}
+                                    <div class="text-muted" style="font-size: 0.76rem;">{{ account.get_full_name }}</div>
+                                {% endif %}
+                            </td>
+                            <td class="text-muted">{{ account.email|default:"—" }}</td>
+                            <td>
+                                {% if account.is_superuser %}
+                                    <span class="badge bg-warning text-dark">Superuser</span>
+                                {% elif account.is_staff %}
+                                    <span class="badge text-bg-primary">Admin / Staff</span>
+                                {% else %}
+                                    <span class="badge text-bg-light border text-dark">Student</span>
+                                {% endif %}
+                            </td>
+                            <td>
+                                {% if account.is_active %}
+                                    <span class="badge text-bg-success">Active</span>
+                                {% else %}
+                                    <span class="badge text-bg-secondary">Inactive</span>
+                                {% endif %}
+                            </td>
+                            <td class="text-muted">
+                                {{ account.reported_count }} reported &bull; {{ account.claims_count }} claims
+                            </td>
+                            <td class="text-muted">{{ account.date_joined|date:"M d, Y" }}</td>
+                            <td class="text-end">
+                                {% if account.pk == user.pk %}
+                                    <span class="text-muted" style="font-size: 0.76rem;">Current session</span>
+                                {% elif account.is_superuser and not user.is_superuser %}
+                                    <span class="text-muted" style="font-size: 0.76rem;">Protected</span>
+                                {% else %}
+                                    <div class="d-inline-flex gap-1">
+                                        <form method="post" action="{% url 'admin_user_toggle_staff' account.pk %}" class="m-0">
+                                            {% csrf_token %}
+                                            <button type="submit" id="btn-toggle-staff-{{ account.pk }}" class="btn btn-outline-primary btn-sm">
+                                                {% if account.is_staff %}Make Student{% else %}Make Admin{% endif %}
+                                            </button>
+                                        </form>
+                                        <form method="post" action="{% url 'admin_user_toggle_active' account.pk %}" class="m-0">
+                                            {% csrf_token %}
+                                            <button type="submit" id="btn-toggle-active-{{ account.pk }}" class="btn btn-outline-{% if account.is_active %}danger{% else %}success{% endif %} btn-sm">
+                                                {% if account.is_active %}Deactivate{% else %}Activate{% endif %}
+                                            </button>
+                                        </form>
+                                    </div>
+                                {% endif %}
+                            </td>
+                        </tr>
+                    {% empty %}
+                        <tr>
+                            <td colspan="7" class="text-center text-muted py-4">No users match the search query.</td>
+                        </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+{% endif %}
+{% endblock %}

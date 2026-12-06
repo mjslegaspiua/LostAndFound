@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import Category, ClaimRequest, LostFoundItem
+from .models import Category, ClaimRequest, ItemActionLog, LostFoundItem
 
 
 @admin.register(Category)
@@ -28,7 +28,15 @@ class LostFoundItemAdmin(admin.ModelAdmin):
 
 @admin.register(ClaimRequest)
 class ClaimRequestAdmin(admin.ModelAdmin):
-    list_display = ('claim_code', 'item', 'claimant', 'status', 'submitted_at')
+    list_display = ('claim_code', 'item', 'claimant', 'status', 'reviewed_by', 'submitted_at')
     list_filter = ('status', 'submitted_at')
     search_fields = ('claim_code', 'item__tracking_code', 'item__title', 'claimant__username')
-    readonly_fields = ('claim_code', 'submitted_at')
+    readonly_fields = ('claim_code', 'submitted_at', 'reviewed_at')
+
+
+@admin.register(ItemActionLog)
+class ItemActionLogAdmin(admin.ModelAdmin):
+    list_display = ('item_tracking_code', 'action', 'actor_username', 'created_at')
+    list_filter = ('action', 'created_at')
+    search_fields = ('item_tracking_code', 'item_title', 'actor_username', 'summary')
+    readonly_fields = ('created_at',)

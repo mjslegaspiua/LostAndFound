@@ -1,13 +1,59 @@
+from functools import wraps
+
 from django.contrib import messages
-from django.contrib.auth import login, logout
+from django.contrib.auth import login, logout, update_session_auth_hash
 from django.contrib.auth.decorators import login_required
-from django.db.models import Q
+from django.contrib.auth.models import User
+from django.db.models import Case, Count, IntegerField, Q, When
+from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
+from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_POST
 
-from .forms import ClaimRequestForm, LoginForm, LostFoundItemForm, RegisterForm
-from .models import Category, ClaimRequest, LostFoundItem
+from .audit import compute_item_diff, log_item_action, snapshot_item
+from .forms import (
+    CategoryForm,
+    ClaimRequestForm,
+    LoginForm,
+    LostFoundItemForm,
+    PortalPasswordChangeForm,
+    ReceiveItemForm,
+    RegisterForm,
+    ReleaseItemForm,
+)
+from .models import (
+    Category,
+    ClaimRequest,
+    ItemActionLog,
+    LostFoundItem,
+)
+
+
+def _safe_next_url(request, fallback_url):
+    next_url = request.POST.get('next') or request.GET.get('next')
+    if next_url and url_has_allowed_host_and_scheme(
+        next_url,
+        allowed_hosts={request.get_host()},
+        require_https=request.is_secure(),
+    ):
+        return next_url
+    return fallback_url
+
+
+def staff_required(view_func):
+    """Require an authenticated staff/admin user; redirect students to dashboard."""
+
+    @login_required
+    @wraps(view_func)
+    def _wrapped(request, *args, **kwargs):
+        if not request.user.is_staff:
+            messages.warning(request, 'Admin access is required to view that page.')
+            return redirect('dashboard')
+        return view_func(request, *args, **kwargs)
+
+    return _wrapped
 
 
 def login_view(request):
@@ -20,14 +66,7 @@ def login_view(request):
             user = form.get_user()
             login(request, user)
             messages.success(request, f'Welcome back, {user.username}!')
-            next_url = request.POST.get('next') or request.GET.get('next')
-            if next_url and url_has_allowed_host_and_scheme(
-                next_url,
-                allowed_hosts={request.get_host()},
-                require_https=request.is_secure(),
-            ):
-                return redirect(next_url)
-            return redirect('dashboard')
+            return redirect(_safe_next_url(request, reverse('dashboard')))
         messages.error(request, 'Invalid username or password. Please try again.')
     else:
         form = LoginForm(request)
@@ -64,6 +103,92 @@ def logout_view(request):
         logout(request)
         messages.success(request, 'You have been signed out.')
     return redirect('login')
+
+
+@login_required
+def password_change_view(request):
+    if request.method == 'POST':
+        form = PortalPasswordChangeForm(request.user, request.POST)
+        if form.is_valid():
+            user = form.save()
+            update_session_auth_hash(request, user)
+            messages.success(request, 'Your password has been updated successfully.')
+            return redirect('admin_panel' if user.is_staff else 'dashboard')
+        messages.error(request, 'Please correct the password errors below.')
+    else:
+        form = PortalPasswordChangeForm(request.user)
+
+    return render(request, 'portal/password_change.html', {'form': form})
+
+
+def public_showcase(request):
+    """Publicly accessible showcase showing only active (unreturned) items and public fields."""
+    items = (
+        LostFoundItem.objects.select_related('category')
+        .exclude(status=LostFoundItem.STATUS_RETURNED)
+        .order_by('-date_reported', '-created_at')
+    )
+
+    query = (request.GET.get('q') or '').strip()
+    selected_category = (request.GET.get('category') or '').strip()
+    selected_report_type = (request.GET.get('report_type') or '').strip()
+    selected_status = (request.GET.get('status') or '').strip()
+
+    if query:
+        items = items.filter(
+            Q(title__icontains=query)
+            | Q(tracking_code__icontains=query)
+            | Q(location__icontains=query)
+            | Q(description__icontains=query)
+        )
+    if selected_category.isdigit():
+        items = items.filter(category_id=int(selected_category))
+    else:
+        selected_category = ''
+    if selected_report_type in {LostFoundItem.REPORT_TYPE_FOUND, LostFoundItem.REPORT_TYPE_LOST}:
+        items = items.filter(report_type=selected_report_type)
+    else:
+        selected_report_type = ''
+    if selected_status in {LostFoundItem.STATUS_UNCLAIMED, LostFoundItem.STATUS_PENDING}:
+        items = items.filter(status=selected_status)
+    else:
+        selected_status = ''
+
+    public_status_choices = [
+        (LostFoundItem.STATUS_UNCLAIMED, 'Unclaimed'),
+        (LostFoundItem.STATUS_PENDING, 'Claim Pending'),
+    ]
+
+    return render(
+        request,
+        'portal/public_showcase.html',
+        {
+            'items': items,
+            'categories': Category.objects.all(),
+            'report_type_choices': LostFoundItem.REPORT_TYPE_CHOICES,
+            'status_choices': public_status_choices,
+            'query': query,
+            'selected_category': selected_category,
+            'selected_report_type': selected_report_type,
+            'selected_status': selected_status,
+            'has_filters': any(
+                [query, selected_category, selected_report_type, selected_status]
+            ),
+        },
+    )
+
+
+def public_item_detail(request, pk):
+    """Public item overview showing ONLY non-private fields; returned items are hidden."""
+    item = get_object_or_404(LostFoundItem.objects.select_related('category'), pk=pk)
+    if item.status == LostFoundItem.STATUS_RETURNED:
+        raise Http404('This item has already been claimed/returned and removed from public listing.')
+
+    return render(
+        request,
+        'portal/public_item_detail.html',
+        {'item': item},
+    )
 
 
 @login_required
@@ -129,6 +254,13 @@ def item_create(request):
             item = form.save(commit=False)
             item.reported_by = request.user
             item.save()
+            log_item_action(
+                action=ItemActionLog.ACTION_CREATED,
+                item=item,
+                actor=request.user,
+                new_data=snapshot_item(item),
+                summary=f'Reported {item.get_report_type_display().lower()} item.',
+            )
             messages.success(
                 request,
                 f'Item "{item.title}" ({item.tracking_code}) has been reported successfully.',
@@ -151,10 +283,14 @@ def item_create(request):
 @login_required
 def item_detail(request, pk):
     item = get_object_or_404(
-        LostFoundItem.objects.select_related('category', 'reported_by'),
+        LostFoundItem.objects.select_related(
+            'category', 'reported_by', 'received_by', 'released_by'
+        ),
         pk=pk,
     )
-    can_manage = request.user.is_staff or item.reported_by_id == request.user.id
+    is_staff = request.user.is_staff
+    can_manage = is_staff or item.reported_by_id == request.user.id
+    can_delete = can_manage
 
     if request.method == 'POST':
         if item.status == LostFoundItem.STATUS_RETURNED:
@@ -174,15 +310,24 @@ def item_detail(request, pk):
             )
             return redirect('item_detail', pk=item.pk)
 
-        claim_form = ClaimRequestForm(request.POST)
+        claim_form = ClaimRequestForm(request.POST, request.FILES)
         if claim_form.is_valid():
             claim = claim_form.save(commit=False)
             claim.item = item
             claim.claimant = request.user
             claim.save()
+            old_status = item.status
             if item.status == LostFoundItem.STATUS_UNCLAIMED:
                 item.status = LostFoundItem.STATUS_PENDING
                 item.save(update_fields=['status', 'updated_at'])
+                log_item_action(
+                    action=ItemActionLog.ACTION_STATUS_CHANGED,
+                    item=item,
+                    actor=request.user,
+                    old_data={'status': old_status},
+                    new_data={'status': item.status},
+                    summary=f'Claim {claim.claim_code} submitted; item status set to Claim Pending.',
+                )
             messages.success(
                 request,
                 f'Claim request {claim.claim_code} submitted and is now pending review.',
@@ -192,11 +337,11 @@ def item_detail(request, pk):
     else:
         claim_form = ClaimRequestForm()
 
-    if can_manage:
-        claims = item.claims.select_related('claimant').all()
+    if is_staff:
+        claims = item.claims.select_related('claimant', 'reviewed_by').all()
         approved_claim = claims.filter(status=ClaimRequest.STATUS_APPROVED).first()
     else:
-        claims = item.claims.filter(claimant=request.user).select_related('claimant')
+        claims = item.claims.filter(claimant=request.user).select_related('claimant', 'reviewed_by')
         approved_claim = claims.filter(status=ClaimRequest.STATUS_APPROVED).first()
 
     has_pending_claim = item.claims.filter(
@@ -209,14 +354,22 @@ def item_detail(request, pk):
         f'{request.build_absolute_uri(request.path)}'
     )
 
+    action_logs = (
+        item.action_logs.select_related('actor').all()[:20]
+        if is_staff
+        else []
+    )
+
     context = {
         'item': item,
         'can_manage': can_manage,
+        'can_delete': can_delete,
         'claims': claims,
         'approved_claim': approved_claim,
         'claim_form': claim_form,
         'has_pending_claim': has_pending_claim,
         'item_qr_payload': item_qr_payload,
+        'action_logs': action_logs,
     }
     return render(request, 'portal/item_detail.html', context)
 
@@ -229,9 +382,31 @@ def item_update(request, pk):
         return redirect('item_detail', pk=item.pk)
 
     if request.method == 'POST':
+        before = snapshot_item(item)
         form = LostFoundItemForm(request.POST, request.FILES, instance=item)
         if form.is_valid():
-            updated_item = form.save()
+            updated_item = form.save(commit=False)
+            if form.cleaned_data.get('remove_image') and 'image' not in request.FILES:
+                if updated_item.image:
+                    updated_item.image.delete(save=False)
+                updated_item.image = None
+            updated_item.save()
+            after = snapshot_item(updated_item)
+            old_diff, new_diff = compute_item_diff(before, after)
+            if old_diff or new_diff:
+                action_type = (
+                    ItemActionLog.ACTION_STATUS_CHANGED
+                    if set(new_diff.keys()) == {'status'}
+                    else ItemActionLog.ACTION_UPDATED
+                )
+                log_item_action(
+                    action=action_type,
+                    item=updated_item,
+                    actor=request.user,
+                    old_data=old_diff,
+                    new_data=new_diff,
+                    summary=f'Updated fields: {", ".join(sorted(new_diff.keys()))}.',
+                )
             messages.success(
                 request,
                 f'Item "{updated_item.title}" ({updated_item.tracking_code}) has been updated.',
@@ -265,6 +440,17 @@ def item_delete(request, pk):
     if request.method == 'POST':
         tracking_code = item.tracking_code
         title = item.title
+        before = snapshot_item(item)
+        log_item_action(
+            action=ItemActionLog.ACTION_DELETED,
+            item=None,
+            item_tracking_code=tracking_code,
+            item_title=title,
+            actor=request.user,
+            old_data=before,
+            new_data={},
+            summary=f'Permanently deleted item "{title}" ({tracking_code}).',
+        )
         item.delete()
         messages.success(
             request,
@@ -284,32 +470,477 @@ def claim_update_status(request, pk):
     )
     item = claim.item
 
-    if not (request.user.is_staff or item.reported_by_id == request.user.id):
+    if not request.user.is_staff:
         messages.warning(request, 'You do not have permission to update this claim.')
         return redirect('item_detail', pk=item.pk)
 
     new_status = (request.POST.get('status') or request.POST.get('action') or '').upper()
+    verification_notes = (request.POST.get('verification_notes') or '').strip()
 
     if new_status == ClaimRequest.STATUS_APPROVED:
+        old_item_status = item.status
+        old_claim_status = claim.status
         claim.status = ClaimRequest.STATUS_APPROVED
-        claim.save(update_fields=['status'])
+        claim.reviewed_by = request.user
+        claim.reviewed_at = timezone.now()
+        if verification_notes:
+            claim.verification_notes = verification_notes
+        claim.save(update_fields=['status', 'reviewed_by', 'reviewed_at', 'verification_notes'])
+
+        claimer_name = (request.POST.get('released_to_name') or '').strip() or (
+            claim.claimant.get_full_name() or claim.claimant.username
+        )
+        claimer_id = (request.POST.get('released_to_id') or '').strip()
         item.status = LostFoundItem.STATUS_RETURNED
-        item.save(update_fields=['status', 'updated_at'])
+        item.released_at = timezone.now()
+        item.released_by = request.user
+        item.released_to_name = claimer_name
+        if claimer_id:
+            item.released_to_id = claimer_id
+        item.save(
+            update_fields=[
+                'status',
+                'released_at',
+                'released_by',
+                'released_to_name',
+                'released_to_id',
+                'updated_at',
+            ]
+        )
+        log_item_action(
+            action=ItemActionLog.ACTION_CLAIM_VERIFIED,
+            item=item,
+            actor=request.user,
+            old_data={'claim_status': old_claim_status, 'item_status': old_item_status},
+            new_data={
+                'claim_code': claim.claim_code,
+                'claim_status': claim.status,
+                'item_status': item.status,
+                'released_to_name': claimer_name,
+            },
+            summary=f'Approved claim {claim.claim_code} for {claim.claimant.username}; item marked Returned.',
+        )
         messages.success(
             request,
             f'Claim {claim.claim_code} approved for pickup. Item {item.tracking_code} is now marked as Returned.',
         )
     elif new_status == ClaimRequest.STATUS_REJECTED:
+        old_claim_status = claim.status
+        old_item_status = item.status
         claim.status = ClaimRequest.STATUS_REJECTED
-        claim.save(update_fields=['status'])
+        claim.reviewed_by = request.user
+        claim.reviewed_at = timezone.now()
+        if verification_notes:
+            claim.verification_notes = verification_notes
+        claim.save(update_fields=['status', 'reviewed_by', 'reviewed_at', 'verification_notes'])
+
         has_active_claims = item.claims.filter(
             status__in=[ClaimRequest.STATUS_PENDING, ClaimRequest.STATUS_APPROVED]
         ).exists()
         if not has_active_claims and item.status == LostFoundItem.STATUS_PENDING:
             item.status = LostFoundItem.STATUS_UNCLAIMED
             item.save(update_fields=['status', 'updated_at'])
+        log_item_action(
+            action=ItemActionLog.ACTION_CLAIM_VERIFIED,
+            item=item,
+            actor=request.user,
+            old_data={'claim_status': old_claim_status, 'item_status': old_item_status},
+            new_data={
+                'claim_code': claim.claim_code,
+                'claim_status': claim.status,
+                'item_status': item.status,
+            },
+            summary=f'Rejected claim {claim.claim_code} for {claim.claimant.username}.',
+        )
         messages.info(request, f'Claim {claim.claim_code} has been rejected.')
     else:
         messages.error(request, 'Invalid claim status action.')
 
-    return redirect('item_detail', pk=item.pk)
+    return redirect(_safe_next_url(request, reverse('item_detail', args=[item.pk])))
+
+
+@staff_required
+def admin_panel(request):
+    valid_tabs = {'overview', 'claims', 'items', 'history', 'categories', 'users'}
+    active_tab = (request.GET.get('tab') or 'overview').strip().lower()
+    if active_tab not in valid_tabs:
+        active_tab = 'overview'
+
+    # Claims queue filtering
+    claim_status = (request.GET.get('claim_status') or '').strip().upper()
+    claim_query = (request.GET.get('cq') or '').strip()
+    claims_qs = (
+        ClaimRequest.objects.select_related('item', 'item__category', 'claimant', 'reviewed_by')
+        .annotate(
+            pending_priority=Case(
+                When(status=ClaimRequest.STATUS_PENDING, then=0),
+                default=1,
+                output_field=IntegerField(),
+            )
+        )
+        .order_by('pending_priority', '-submitted_at')
+    )
+    if claim_status in {
+        ClaimRequest.STATUS_PENDING,
+        ClaimRequest.STATUS_APPROVED,
+        ClaimRequest.STATUS_REJECTED,
+    }:
+        claims_qs = claims_qs.filter(status=claim_status)
+    else:
+        claim_status = ''
+
+    if claim_query:
+        claims_qs = claims_qs.filter(
+            Q(claim_code__icontains=claim_query)
+            | Q(item__tracking_code__icontains=claim_query)
+            | Q(item__title__icontains=claim_query)
+            | Q(claimant__username__icontains=claim_query)
+            | Q(proof_description__icontains=claim_query)
+        )
+
+    # Items management filtering
+    item_query = (request.GET.get('iq') or '').strip()
+    item_status = (request.GET.get('istatus') or '').strip().upper()
+    item_report_type = (request.GET.get('ireport_type') or '').strip().upper()
+    item_category = (request.GET.get('icategory') or '').strip()
+    items_qs = (
+        LostFoundItem.objects.select_related(
+            'category', 'reported_by', 'received_by', 'released_by'
+        )
+        .annotate(
+            claims_total=Count('claims', distinct=True),
+            pending_claims_total=Count(
+                'claims',
+                filter=Q(claims__status=ClaimRequest.STATUS_PENDING),
+                distinct=True,
+            ),
+        )
+        .order_by('-created_at')
+    )
+    if item_query:
+        items_qs = items_qs.filter(
+            Q(title__icontains=item_query)
+            | Q(tracking_code__icontains=item_query)
+            | Q(location__icontains=item_query)
+            | Q(storage_location__icontains=item_query)
+            | Q(reported_by__username__icontains=item_query)
+        )
+    if item_status:
+        items_qs = items_qs.filter(status=item_status)
+    if item_report_type:
+        items_qs = items_qs.filter(report_type=item_report_type)
+    if item_category.isdigit():
+        items_qs = items_qs.filter(category_id=int(item_category))
+    else:
+        item_category = ''
+
+    # Action history filtering
+    history_query = (request.GET.get('hq') or '').strip()
+    history_action = (request.GET.get('haction') or '').strip().upper()
+    logs_qs = ItemActionLog.objects.select_related('item', 'actor').all()
+    if history_action in {choice[0] for choice in ItemActionLog.ACTION_CHOICES}:
+        logs_qs = logs_qs.filter(action=history_action)
+    else:
+        history_action = ''
+    if history_query:
+        logs_qs = logs_qs.filter(
+            Q(item_tracking_code__icontains=history_query)
+            | Q(item_title__icontains=history_query)
+            | Q(actor_username__icontains=history_query)
+            | Q(summary__icontains=history_query)
+        )
+
+    # Categories with item counts
+    categories_qs = Category.objects.annotate(item_count=Count('items')).order_by('name')
+
+    # Users with activity counts & role resolution
+    user_query = (request.GET.get('uq') or '').strip()
+    users_qs = (
+        User.objects.annotate(
+            reported_count=Count('reported_items', distinct=True),
+            claims_count=Count('claims', distinct=True),
+        )
+        .order_by('-is_staff', 'username')
+    )
+    if user_query:
+        users_qs = users_qs.filter(
+            Q(username__icontains=user_query)
+            | Q(first_name__icontains=user_query)
+            | Q(last_name__icontains=user_query)
+            | Q(email__icontains=user_query)
+        )
+
+    context = {
+        'active_tab': active_tab,
+        'in_storage_items': LostFoundItem.objects.exclude(
+            status=LostFoundItem.STATUS_RETURNED
+        ).count(),
+        'total_items': LostFoundItem.objects.count(),
+        'unclaimed_items': LostFoundItem.objects.filter(
+            status=LostFoundItem.STATUS_UNCLAIMED
+        ).count(),
+        'pending_claims_count': ClaimRequest.objects.filter(
+            status=ClaimRequest.STATUS_PENDING
+        ).count(),
+        'approved_claims_count': ClaimRequest.objects.filter(
+            status=ClaimRequest.STATUS_APPROVED
+        ).count(),
+        'returned_items': LostFoundItem.objects.filter(
+            status=LostFoundItem.STATUS_RETURNED
+        ).count(),
+        'recently_added_items': LostFoundItem.objects.select_related(
+            'category', 'reported_by'
+        ).order_by('-created_at')[:5],
+        'recently_updated_items': LostFoundItem.objects.select_related(
+            'category', 'reported_by'
+        ).order_by('-updated_at')[:5],
+        'total_categories': categories_qs.count(),
+        'total_users': User.objects.count(),
+        'staff_users_count': User.objects.filter(is_staff=True).count(),
+        'claims': claims_qs,
+        'claim_status': claim_status,
+        'claim_query': claim_query,
+        'claim_status_choices': ClaimRequest.STATUS_CHOICES,
+        'items': items_qs,
+        'item_query': item_query,
+        'item_status': item_status,
+        'item_report_type': item_report_type,
+        'item_category': item_category,
+        'item_status_choices': LostFoundItem.STATUS_CHOICES,
+        'item_report_type_choices': LostFoundItem.REPORT_TYPE_CHOICES,
+        'action_logs': logs_qs[:100],
+        'history_query': history_query,
+        'history_action': history_action,
+        'history_action_choices': ItemActionLog.ACTION_CHOICES,
+        'total_logs_count': ItemActionLog.objects.count(),
+        'categories': categories_qs,
+        'category_form': CategoryForm(),
+        'users': users_qs,
+        'user_query': user_query,
+    }
+    return render(request, 'portal/admin_panel.html', context)
+
+
+@staff_required
+def admin_receive_item(request):
+    if request.method == 'POST':
+        form = ReceiveItemForm(request.POST, request.FILES, current_user=request.user)
+        if form.is_valid():
+            item = form.save(commit=False)
+            item.reported_by = request.user
+            item.status = LostFoundItem.STATUS_UNCLAIMED
+            item.save()
+            log_item_action(
+                action=ItemActionLog.ACTION_RECEIVED,
+                item=item,
+                actor=request.user,
+                new_data=snapshot_item(item),
+                summary=(
+                    f'Received into storage ({item.storage_location}) from {item.turned_in_by}; '
+                    f'received by {item.received_by.username if item.received_by else request.user.username}.'
+                ),
+            )
+            messages.success(
+                request,
+                f'Item {item.tracking_code} ("{item.title}") registered into storage.',
+            )
+            return redirect('item_detail', pk=item.pk)
+        messages.error(request, 'Please correct the errors below before registering the item.')
+    else:
+        form = ReceiveItemForm(current_user=request.user)
+
+    return render(request, 'portal/admin_receive.html', {'form': form})
+
+
+@staff_required
+def admin_release_item(request, pk):
+    item = get_object_or_404(
+        LostFoundItem.objects.select_related('category', 'reported_by', 'received_by', 'released_by'),
+        pk=pk,
+    )
+    claims = item.claims.select_related('claimant', 'reviewed_by').all()
+
+    if request.method == 'POST':
+        if item.status == LostFoundItem.STATUS_RETURNED:
+            messages.warning(request, f'Item {item.tracking_code} has already been released.')
+            return redirect('item_detail', pk=item.pk)
+
+        form = ReleaseItemForm(request.POST, current_user=request.user)
+        if form.is_valid():
+            old_status = item.status
+            item.released_to_name = form.cleaned_data['released_to_name']
+            item.released_to_id = form.cleaned_data['released_to_id']
+            item.released_at = form.cleaned_data['released_at']
+            item.released_by = form.cleaned_data['released_by']
+            item.status = LostFoundItem.STATUS_RETURNED
+            item.save(
+                update_fields=[
+                    'released_to_name',
+                    'released_to_id',
+                    'released_at',
+                    'released_by',
+                    'status',
+                    'updated_at',
+                ]
+            )
+
+            notes = (form.cleaned_data.get('verification_notes') or '').strip()
+            selected_claim_id = (request.POST.get('claim_id') or '').strip()
+            if selected_claim_id.isdigit():
+                claim = item.claims.filter(pk=int(selected_claim_id)).first()
+                if claim:
+                    claim.status = ClaimRequest.STATUS_APPROVED
+                    claim.reviewed_by = request.user
+                    claim.reviewed_at = timezone.now()
+                    if notes:
+                        claim.verification_notes = notes
+                    claim.save(
+                        update_fields=['status', 'reviewed_by', 'reviewed_at', 'verification_notes']
+                    )
+
+            log_item_action(
+                action=ItemActionLog.ACTION_RELEASED,
+                item=item,
+                actor=request.user,
+                old_data={'status': old_status},
+                new_data={
+                    'status': item.status,
+                    'released_to_name': item.released_to_name,
+                    'released_to_id': item.released_to_id,
+                    'released_by': item.released_by.username if item.released_by else request.user.username,
+                    'verification_notes': notes,
+                },
+                summary=(
+                    f'Released item {item.tracking_code} to {item.released_to_name} '
+                    f'and removed from public showcase.'
+                ),
+            )
+            messages.success(
+                request,
+                f'Item {item.tracking_code} released to {item.released_to_name} and marked Returned.',
+            )
+            return redirect('item_detail', pk=item.pk)
+        messages.error(request, 'Please provide valid release & claimer verification details.')
+    else:
+        initial = {}
+        pending_claim = claims.filter(status=ClaimRequest.STATUS_PENDING).first()
+        if pending_claim:
+            initial['released_to_name'] = (
+                pending_claim.claimant.get_full_name() or pending_claim.claimant.username
+            )
+        form = ReleaseItemForm(initial=initial, current_user=request.user)
+
+    return render(
+        request,
+        'portal/admin_release.html',
+        {
+            'item': item,
+            'claims': claims,
+            'form': form,
+        },
+    )
+
+
+@staff_required
+@require_POST
+def admin_item_status(request, pk):
+    item = get_object_or_404(LostFoundItem, pk=pk)
+    new_status = (request.POST.get('status') or '').strip().upper()
+    valid_statuses = {choice[0] for choice in LostFoundItem.STATUS_CHOICES}
+
+    if new_status not in valid_statuses:
+        messages.error(request, 'Invalid item status selected.')
+    else:
+        old_status = item.status
+        if old_status != new_status:
+            item.status = new_status
+            item.save(update_fields=['status', 'updated_at'])
+            log_item_action(
+                action=ItemActionLog.ACTION_STATUS_CHANGED,
+                item=item,
+                actor=request.user,
+                old_data={'status': old_status},
+                new_data={'status': new_status},
+                summary=f'Changed status from {old_status} to {new_status}.',
+            )
+        messages.success(
+            request,
+            f'Item {item.tracking_code} status updated to {item.get_status_display()}.',
+        )
+
+    fallback = f"{reverse('admin_panel')}?tab=items"
+    return redirect(_safe_next_url(request, fallback))
+
+
+@staff_required
+@require_POST
+def admin_category_create(request):
+    form = CategoryForm(request.POST)
+    if form.is_valid():
+        category = form.save()
+        messages.success(request, f'Category "{category.name}" created.')
+    else:
+        error_texts = []
+        for field_errors in form.errors.values():
+            error_texts.extend(field_errors)
+        messages.error(request, ' '.join(error_texts) or 'Could not create category.')
+    return redirect(f"{reverse('admin_panel')}?tab=categories")
+
+
+@staff_required
+@require_POST
+def admin_category_delete(request, pk):
+    category = get_object_or_404(Category, pk=pk)
+    item_count = category.items.count()
+    if item_count > 0:
+        messages.warning(
+            request,
+            f'Cannot delete "{category.name}" while {item_count} item(s) are assigned to it.',
+        )
+    else:
+        name = category.name
+        category.delete()
+        messages.success(request, f'Category "{name}" deleted.')
+    return redirect(f"{reverse('admin_panel')}?tab=categories")
+
+
+def _toggle_user_flag(request, pk, attr_name, self_error_msg, on_msg, off_msg):
+    """Toggle a boolean User flag while protecting self and superuser accounts."""
+    target_user = get_object_or_404(User, pk=pk)
+    if target_user.pk == request.user.pk:
+        messages.warning(request, self_error_msg)
+    elif target_user.is_superuser and not request.user.is_superuser:
+        messages.warning(request, 'Only a superuser can modify another superuser account.')
+    else:
+        new_value = not getattr(target_user, attr_name)
+        setattr(target_user, attr_name, new_value)
+        target_user.save(update_fields=[attr_name])
+        msg_template = on_msg if new_value else off_msg
+        messages.success(request, msg_template.format(username=target_user.username))
+    return redirect(f"{reverse('admin_panel')}?tab=users")
+
+
+@staff_required
+@require_POST
+def admin_user_toggle_staff(request, pk):
+    return _toggle_user_flag(
+        request,
+        pk,
+        attr_name='is_staff',
+        self_error_msg='You cannot change your own staff status.',
+        on_msg='User "{username}" role updated to Admin / Staff.',
+        off_msg='User "{username}" role updated to Student.',
+    )
+
+
+@staff_required
+@require_POST
+def admin_user_toggle_active(request, pk):
+    return _toggle_user_flag(
+        request,
+        pk,
+        attr_name='is_active',
+        self_error_msg='You cannot deactivate your own account.',
+        on_msg='User "{username}" has been activated.',
+        off_msg='User "{username}" has been deactivated.',
+    )

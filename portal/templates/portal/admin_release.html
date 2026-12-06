@@ -1,0 +1,125 @@
+{% extends "portal/base.html" %}
+
+{% block title %}Release Item {{ item.tracking_code }}{% endblock %}
+
+{% block content %}
+<div class="mb-3">
+    <a href="{% url 'admin_panel' %}?tab=items" class="small text-decoration-none text-muted">
+        <i class="bi bi-arrow-left me-1"></i>Back to Admin Panel
+    </a>
+</div>
+
+<div class="row g-4">
+    <div class="col-12 col-lg-5">
+        <div class="portal-card portal-card-accent p-4 h-100">
+            <div class="d-flex justify-content-between align-items-center mb-2">
+                <code>{{ item.tracking_code }}</code>
+                <span class="badge text-bg-light border text-dark">{{ item.get_status_display }}</span>
+            </div>
+            <h1 class="h5 fw-semibold mb-2" style="color: var(--ua-navy);">{{ item.title }}</h1>
+            <p class="small text-secondary mb-3">{{ item.description }}</p>
+
+            <div class="p-3 bg-light border rounded small mb-3">
+                <div class="fw-semibold mb-1" style="color: var(--ua-navy);">Verification Prompt</div>
+                <div class="text-secondary">{{ item.verification_hint }}</div>
+            </div>
+
+            <div class="small text-muted mb-3">
+                <div><strong>Storage Location:</strong> {{ item.storage_location|default:"Not recorded" }}</div>
+                <div><strong>Campus Location:</strong> {{ item.location }}</div>
+                <div><strong>Turned In By:</strong> {{ item.turned_in_by|default:"—" }}</div>
+            </div>
+
+            {% if claims %}
+                <div class="border-top pt-3">
+                    <h2 class="small fw-semibold text-uppercase text-muted mb-2">Submitted Claims ({{ claims|length }})</h2>
+                    <div class="d-flex flex-column gap-2">
+                        {% for claim in claims %}
+                            <div class="p-2 bg-light border rounded small">
+                                <div class="d-flex justify-content-between">
+                                    <strong><code>{{ claim.claim_code }}</code> ({{ claim.claimant.username }})</strong>
+                                    <span class="badge text-bg-secondary">{{ claim.get_status_display }}</span>
+                                </div>
+                                <div class="text-secondary mt-1">{{ claim.proof_description }}</div>
+                            </div>
+                        {% endfor %}
+                    </div>
+                </div>
+            {% endif %}
+        </div>
+    </div>
+
+    <div class="col-12 col-lg-7">
+        <div class="portal-card portal-card-accent p-4">
+            <span class="badge mb-2" style="background-color: var(--ua-gold); color: #0B2545;">Releasing Desk</span>
+            <h2 class="h4 fw-semibold mb-1" style="color: var(--ua-navy);">Verify &amp; Release Item</h2>
+            <p class="text-muted small mb-4">
+                Record the claimer's private identity and release details. Submitting marks the item as <strong>Returned</strong> and removes it from the Public Showcase automatically.
+            </p>
+
+            <form method="post" action="{% url 'admin_release_item' item.pk %}" novalidate>
+                {% csrf_token %}
+
+                {% if form.non_field_errors %}
+                    <div class="alert alert-danger py-2 small">{{ form.non_field_errors }}</div>
+                {% endif %}
+
+                {% if claims %}
+                    <div class="mb-3">
+                        <label for="id_claim_id" class="form-label small fw-medium">Link Claim Request (Optional)</label>
+                        <select id="id_claim_id" name="claim_id" class="form-select form-select-sm">
+                            <option value="">Walk-in release / No linked portal claim</option>
+                            {% for claim in claims %}
+                                <option value="{{ claim.pk }}" {% if claim.status == 'PENDING' %}selected{% endif %}>
+                                    {{ claim.claim_code }} - {{ claim.claimant.username }} ({{ claim.get_status_display }})
+                                </option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                {% endif %}
+
+                <div class="row g-3">
+                    <div class="col-12 col-md-6">
+                        <label for="id_released_to_name" class="form-label small fw-medium">Claimer Full Name (Private) *</label>
+                        {{ form.released_to_name }}
+                        {% if form.released_to_name.errors %}<div class="text-danger small mt-1">{{ form.released_to_name.errors|join:", " }}</div>{% endif %}
+                    </div>
+
+                    <div class="col-12 col-md-6">
+                        <label for="id_released_to_id" class="form-label small fw-medium">Claimer ID / Student No. (Private) *</label>
+                        {{ form.released_to_id }}
+                        {% if form.released_to_id.errors %}<div class="text-danger small mt-1">{{ form.released_to_id.errors|join:", " }}</div>{% endif %}
+                    </div>
+
+                    <div class="col-12 col-md-6">
+                        <label for="id_released_by" class="form-label small fw-medium">Released By (Admin) *</label>
+                        {{ form.released_by }}
+                        {% if form.released_by.errors %}<div class="text-danger small mt-1">{{ form.released_by.errors|join:", " }}</div>{% endif %}
+                    </div>
+
+                    <div class="col-12 col-md-6">
+                        <label for="id_released_at" class="form-label small fw-medium">Date &amp; Time Released *</label>
+                        {{ form.released_at }}
+                        {% if form.released_at.errors %}<div class="text-danger small mt-1">{{ form.released_at.errors|join:", " }}</div>{% endif %}
+                    </div>
+
+                    <div class="col-12">
+                        <label for="id_verification_notes" class="form-label small fw-medium">Verification Notes</label>
+                        {{ form.verification_notes }}
+                        {% if form.verification_notes.errors %}<div class="text-danger small mt-1">{{ form.verification_notes.errors|join:", " }}</div>{% endif %}
+                    </div>
+                </div>
+
+                <hr class="my-4">
+
+                <div class="d-flex justify-content-end gap-2">
+                    <a href="{% url 'admin_panel' %}?tab=items" class="btn btn-outline-secondary">Cancel</a>
+                    <button type="submit" id="btn-confirm-release" class="btn btn-success">
+                        <i class="bi bi-check2-circle me-1"></i>Confirm Release &amp; Mark Returned
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+{% endblock %}

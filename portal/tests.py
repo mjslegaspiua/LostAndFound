@@ -1,13 +1,14 @@
 import base64
 import json
+import time
 from datetime import timedelta
 
 from django.contrib.auth.models import User
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
-from .models import Category, ClaimRequest, LostFoundItem
+from .models import Category, ClaimRequest, ItemActionLog, LostFoundItem
 
 
 class AuthenticationTests(TestCase):
@@ -311,7 +312,23 @@ class PortalCrudAndClaimsTests(TestCase):
         self.item.status = LostFoundItem.STATUS_PENDING
         self.item.save()
 
+        # Non-admin item reporter cannot approve or reject claims
         self.client.force_login(self.owner)
+        detail = self.client.get(reverse('item_detail', args=[self.item.pk]))
+        self.assertNotContains(detail, f'id="btn-approve-claim-{claim.pk}"')
+        self.assertNotContains(detail, f'id="btn-reject-claim-{claim.pk}"')
+
+        blocked = self.client.post(
+            reverse('claim_update_status', args=[claim.pk]),
+            {'status': 'REJECTED'},
+            follow=True,
+        )
+        self.assertContains(blocked, 'You do not have permission to update this claim.')
+        claim.refresh_from_db()
+        self.assertEqual(claim.status, ClaimRequest.STATUS_PENDING)
+
+        # Only admin can reject claims
+        self.client.force_login(self.admin)
         resp = self.client.post(
             reverse('claim_update_status', args=[claim.pk]),
             {'status': 'REJECTED'},
@@ -492,3 +509,310 @@ class RestApiTests(TestCase):
         self.assertIn('X-CSRFToken', html)
         self.assertIn('btn-mark-returned', html)
         self.assertIn('Mark Returned', html)
+
+
+class AdminPanelTests(TestCase):
+    def setUp(self):
+        self.admin = User.objects.create_user(
+            username='admin',
+            password='admin123',
+            email='admin@ua.edu.ph',
+            is_staff=True,
+            is_superuser=True,
+        )
+        self.student = User.objects.create_user(
+            username='student1',
+            password='student123',
+            email='student1@ua.edu.ph',
+        )
+        self.electronics = Category.objects.create(
+            name='Electronics',
+            description='Devices and accessories',
+        )
+        self.empty_category = Category.objects.create(
+            name='Temporary Category',
+            description='Unused category',
+        )
+        self.item = LostFoundItem.objects.create(
+            title='Black Mechanical Keyboard',
+            category=self.electronics,
+            report_type=LostFoundItem.REPORT_TYPE_FOUND,
+            status=LostFoundItem.STATUS_PENDING,
+            location='Building A',
+            date_reported=timezone.localdate(),
+            description='Found in Computer Lab 1 after class.',
+            verification_hint='Describe the keycap color on the Esc key.',
+            reported_by=self.admin,
+        )
+        self.claim = ClaimRequest.objects.create(
+            item=self.item,
+            claimant=self.student,
+            proof_description='It has a red Esc keycap and a braided USB-C cable.',
+        )
+
+    def test_admin_panel_requires_login_and_staff(self):
+        unauth = self.client.get(reverse('admin_panel'))
+        self.assertEqual(unauth.status_code, 302)
+        self.assertIn('/login/', unauth['Location'])
+
+        self.client.force_login(self.student)
+        dash = self.client.get(reverse('dashboard'))
+        self.assertNotContains(dash, 'id="nav-admin-panel"')
+
+        blocked = self.client.get(reverse('admin_panel'), follow=True)
+        self.assertRedirects(blocked, reverse('dashboard'))
+        self.assertContains(blocked, 'Admin access is required')
+
+        blocked_post = self.client.post(
+            reverse('admin_category_create'),
+            {'name': 'Unauthorized Cat'},
+            follow=True,
+        )
+        self.assertRedirects(blocked_post, reverse('dashboard'))
+        self.assertFalse(Category.objects.filter(name='Unauthorized Cat').exists())
+
+    def test_staff_sees_admin_panel_and_tabs(self):
+        self.client.force_login(self.admin)
+        dash = self.client.get(reverse('dashboard'))
+        self.assertContains(dash, 'id="nav-admin-panel"')
+        self.assertContains(dash, 'id="btn-open-admin-panel"')
+
+        for tab, expected in [
+            ('claims', self.claim.claim_code),
+            ('items', self.item.tracking_code),
+            ('categories', self.electronics.name),
+            ('users', self.student.username),
+        ]:
+            resp = self.client.get(reverse('admin_panel'), {'tab': tab})
+            self.assertEqual(resp.status_code, 200)
+            self.assertContains(resp, expected)
+
+    def test_admin_can_approve_claim_and_redirect_back_to_admin_panel(self):
+        self.client.force_login(self.admin)
+        next_url = f"{reverse('admin_panel')}?tab=claims"
+        resp = self.client.post(
+            reverse('claim_update_status', args=[self.claim.pk]),
+            {'status': 'APPROVED', 'next': next_url},
+            follow=True,
+        )
+        self.assertRedirects(resp, next_url)
+        self.claim.refresh_from_db()
+        self.item.refresh_from_db()
+        self.assertEqual(self.claim.status, ClaimRequest.STATUS_APPROVED)
+        self.assertEqual(self.item.status, LostFoundItem.STATUS_RETURNED)
+
+    def test_admin_item_status_update(self):
+        self.client.force_login(self.admin)
+        resp = self.client.post(
+            reverse('admin_item_status', args=[self.item.pk]),
+            {'status': LostFoundItem.STATUS_UNCLAIMED},
+            follow=True,
+        )
+        self.assertRedirects(resp, f"{reverse('admin_panel')}?tab=items")
+        self.item.refresh_from_db()
+        self.assertEqual(self.item.status, LostFoundItem.STATUS_UNCLAIMED)
+
+    def test_admin_category_create_and_safe_delete(self):
+        self.client.force_login(self.admin)
+
+        create_resp = self.client.post(
+            reverse('admin_category_create'),
+            {'name': 'Keys & Lanyards', 'description': 'Dorm and locker keys.'},
+            follow=True,
+        )
+        self.assertRedirects(create_resp, f"{reverse('admin_panel')}?tab=categories")
+        self.assertTrue(Category.objects.filter(name='Keys & Lanyards').exists())
+
+        # Non-empty category cannot be deleted
+        blocked_del = self.client.post(
+            reverse('admin_category_delete', args=[self.electronics.pk]),
+            follow=True,
+        )
+        self.assertContains(blocked_del, 'Cannot delete')
+        self.assertTrue(Category.objects.filter(pk=self.electronics.pk).exists())
+
+        # Empty category can be deleted
+        ok_del = self.client.post(
+            reverse('admin_category_delete', args=[self.empty_category.pk]),
+            follow=True,
+        )
+        self.assertContains(ok_del, 'deleted')
+        self.assertFalse(Category.objects.filter(pk=self.empty_category.pk).exists())
+
+    def test_admin_user_role_and_active_toggles(self):
+        self.client.force_login(self.admin)
+
+        # Toggle student1 -> staff
+        staff_resp = self.client.post(
+            reverse('admin_user_toggle_staff', args=[self.student.pk]),
+            follow=True,
+        )
+        self.assertRedirects(staff_resp, f"{reverse('admin_panel')}?tab=users")
+        self.student.refresh_from_db()
+        self.assertTrue(self.student.is_staff)
+
+        # Toggle student1 -> inactive
+        active_resp = self.client.post(
+            reverse('admin_user_toggle_active', args=[self.student.pk]),
+            follow=True,
+        )
+        self.assertRedirects(active_resp, f"{reverse('admin_panel')}?tab=users")
+        self.student.refresh_from_db()
+        self.assertFalse(self.student.is_active)
+
+        # Self-demotion & self-deactivation blocked
+        self_staff = self.client.post(
+            reverse('admin_user_toggle_staff', args=[self.admin.pk]),
+            follow=True,
+        )
+        self.assertContains(self_staff, 'cannot change your own staff status')
+        self_active = self.client.post(
+            reverse('admin_user_toggle_active', args=[self.admin.pk]),
+            follow=True,
+        )
+        self.assertContains(self_active, 'cannot deactivate your own account')
+        self.admin.refresh_from_db()
+        self.assertTrue(self.admin.is_staff)
+        self.assertTrue(self.admin.is_active)
+
+    def test_password_change_flow(self):
+        self.client.force_login(self.admin)
+        resp = self.client.post(
+            reverse('password_change'),
+            {
+                'old_password': 'admin123',
+                'new_password1': 'NewAdminPass2026!',
+                'new_password2': 'NewAdminPass2026!',
+            },
+            follow=True,
+        )
+        self.assertRedirects(resp, reverse('admin_panel'))
+        self.assertContains(resp, 'Your password has been updated successfully.')
+        self.admin.refresh_from_db()
+        self.assertTrue(self.admin.check_password('NewAdminPass2026!'))
+
+    @override_settings(SESSION_IDLE_TIMEOUT=60)
+    def test_inactivity_session_timeout(self):
+        self.client.force_login(self.admin)
+        session = self.client.session
+        session['last_activity'] = int(time.time()) - 120
+        session.save()
+
+        resp = self.client.get(reverse('admin_panel'), follow=True)
+        self.assertRedirects(resp, f"{reverse('login')}?next={reverse('admin_panel')}")
+        self.assertContains(resp, 'expired due to inactivity')
+
+    def test_receiving_releasing_and_public_showcase(self):
+        # Receive a new item as admin
+        self.client.force_login(self.admin)
+        rx_resp = self.client.post(
+            reverse('admin_receive_item'),
+            {
+                'title': 'Silver Laptop Stand',
+                'category': self.electronics.pk,
+                'report_type': LostFoundItem.REPORT_TYPE_FOUND,
+                'location': 'UA Library 3F',
+                'date_reported': timezone.localdate().isoformat(),
+                'turned_in_by': 'Guard Reyes',
+                'storage_location': 'OSA Vault Shelf A-2',
+                'received_at': timezone.localtime().strftime('%Y-%m-%dT%H:%M'),
+                'received_by': self.admin.pk,
+                'description': 'Foldable aluminum stand found near study cubicles.',
+                'verification_hint': 'State the sticker brand on the underside.',
+            },
+            follow=True,
+        )
+        received_item = LostFoundItem.objects.get(title='Silver Laptop Stand')
+        self.assertRedirects(rx_resp, reverse('item_detail', args=[received_item.pk]))
+        self.assertEqual(received_item.storage_location, 'OSA Vault Shelf A-2')
+        self.assertEqual(received_item.turned_in_by, 'Guard Reyes')
+        self.assertTrue(
+            ItemActionLog.objects.filter(
+                item=received_item,
+                action=ItemActionLog.ACTION_RECEIVED,
+            ).exists()
+        )
+
+        # Anonymous user can browse Public Showcase and see public info ONLY
+        self.client.logout()
+        showcase = self.client.get(reverse('public_showcase'))
+        self.assertEqual(showcase.status_code, 200)
+        self.assertContains(showcase, 'Silver Laptop Stand')
+        self.assertNotContains(showcase, 'OSA Vault Shelf A-2')
+        self.assertNotContains(showcase, 'Guard Reyes')
+
+        pub_detail = self.client.get(reverse('public_item_detail', args=[received_item.pk]))
+        self.assertEqual(pub_detail.status_code, 200)
+        self.assertContains(pub_detail, 'Silver Laptop Stand')
+        self.assertNotContains(pub_detail, 'State the sticker brand on the underside.')
+        self.assertNotContains(pub_detail, 'OSA Vault Shelf A-2')
+
+        # Release the item as admin -> automatically removed from public showcase
+        self.client.force_login(self.admin)
+        rel_resp = self.client.post(
+            reverse('admin_release_item', args=[received_item.pk]),
+            {
+                'released_to_name': 'Maria Clara',
+                'released_to_id': 'UA-2024-00881',
+                'released_at': timezone.localtime().strftime('%Y-%m-%dT%H:%M'),
+                'released_by': self.admin.pk,
+                'verification_notes': 'Matched underside sticker and serial.',
+            },
+            follow=True,
+        )
+        self.assertRedirects(rel_resp, reverse('item_detail', args=[received_item.pk]))
+        received_item.refresh_from_db()
+        self.assertEqual(received_item.status, LostFoundItem.STATUS_RETURNED)
+        self.assertEqual(received_item.released_to_name, 'Maria Clara')
+        self.assertEqual(received_item.released_to_id, 'UA-2024-00881')
+        self.assertTrue(
+            ItemActionLog.objects.filter(
+                item=received_item,
+                action=ItemActionLog.ACTION_RELEASED,
+            ).exists()
+        )
+
+        # Public showcase no longer lists the released item
+        self.client.logout()
+        showcase_after = self.client.get(reverse('public_showcase'))
+        self.assertNotContains(showcase_after, 'Silver Laptop Stand')
+        pub_detail_after = self.client.get(reverse('public_item_detail', args=[received_item.pk]))
+        self.assertEqual(pub_detail_after.status_code, 404)
+
+    def test_action_history_records_updates_and_deletions(self):
+        self.client.force_login(self.admin)
+        self.client.post(
+            reverse('item_update', args=[self.item.pk]),
+            {
+                'title': 'Black Mechanical Keyboard v2',
+                'category': self.electronics.pk,
+                'report_type': LostFoundItem.REPORT_TYPE_FOUND,
+                'status': LostFoundItem.STATUS_PENDING,
+                'location': 'Building A Lab 2',
+                'date_reported': timezone.localdate().isoformat(),
+                'description': 'Found in Computer Lab 1 after class.',
+                'verification_hint': 'Describe the keycap color on the Esc key.',
+            },
+        )
+        update_log = ItemActionLog.objects.filter(
+            item=self.item,
+            action=ItemActionLog.ACTION_UPDATED,
+        ).first()
+        self.assertIsNotNone(update_log)
+        self.assertEqual(update_log.old_data['title'], 'Black Mechanical Keyboard')
+        self.assertEqual(update_log.new_data['title'], 'Black Mechanical Keyboard v2')
+
+        # Delete item -> log survives with tracking code and old snapshot
+        tracking_code = self.item.tracking_code
+        self.client.post(reverse('item_delete', args=[self.item.pk]))
+        delete_log = ItemActionLog.objects.filter(
+            item_tracking_code=tracking_code,
+            action=ItemActionLog.ACTION_DELETED,
+        ).first()
+        self.assertIsNotNone(delete_log)
+        self.assertEqual(delete_log.actor_username, 'admin')
+        self.assertEqual(delete_log.old_data['title'], 'Black Mechanical Keyboard v2')
+
+        history_page = self.client.get(reverse('admin_panel'), {'tab': 'history'})
+        self.assertEqual(history_page.status_code, 200)
+        self.assertContains(history_page, tracking_code)

@@ -21,7 +21,7 @@
         <h1 class="h4 fw-semibold mb-1" style="color: var(--ua-navy);">Browse Lost &amp; Found Items</h1>
         <p id="items-count-label" class="text-muted small mb-0">Showing {{ items|length }} item{{ items|length|pluralize }}</p>
     </div>
-    <a href="{% url 'item_create' %}" class="btn btn-navy btn-sm">
+    <a href="{% url 'item_create' %}" class="btn btn-danger btn-sm shadow-sm">
         <i class="bi bi-plus-circle me-1"></i>Report New Item
     </a>
 </div>

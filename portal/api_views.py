@@ -10,7 +10,8 @@ from django.utils import timezone
 from django.utils.dateparse import parse_date
 from django.views.decorators.csrf import csrf_exempt
 
-from .models import Category, LostFoundItem
+from .audit import compute_item_diff, log_item_action, snapshot_item
+from .models import Category, ItemActionLog, LostFoundItem
 
 
 def _authenticate_request(request):
@@ -173,6 +174,13 @@ def api_items(request):
             verification_hint=verification_hint,
             reported_by=user,
         )
+        log_item_action(
+            action=ItemActionLog.ACTION_CREATED,
+            item=item,
+            actor=user,
+            new_data=snapshot_item(item),
+            summary='Created item via REST API.',
+        )
         return JsonResponse(_serialize_item(item, user), status=201)
 
     return JsonResponse({'error': 'Method not allowed.'}, status=405)
@@ -257,7 +265,24 @@ def api_item_detail(request, pk):
                 status=400,
             )
 
+        before = snapshot_item(item)
         item.save()
+        after = snapshot_item(item)
+        old_diff, new_diff = compute_item_diff(before, after)
+        if old_diff or new_diff:
+            action_type = (
+                ItemActionLog.ACTION_STATUS_CHANGED
+                if set(new_diff.keys()) == {'status'}
+                else ItemActionLog.ACTION_UPDATED
+            )
+            log_item_action(
+                action=action_type,
+                item=item,
+                actor=user,
+                old_data=old_diff,
+                new_data=new_diff,
+                summary=f'Updated via REST API ({", ".join(sorted(new_diff.keys()))}).',
+            )
         return JsonResponse(_serialize_item(item, user), status=200)
 
     if request.method == 'DELETE':
@@ -273,6 +298,17 @@ def api_item_detail(request, pk):
                 status=403,
             )
 
+        before = snapshot_item(item)
+        log_item_action(
+            action=ItemActionLog.ACTION_DELETED,
+            item=None,
+            item_tracking_code=item.tracking_code,
+            item_title=item.title,
+            actor=user,
+            old_data=before,
+            new_data={},
+            summary=f'Deleted item {item.tracking_code} via REST API.',
+        )
         item.delete()
         return JsonResponse({'message': 'Item deleted'}, status=200)
 

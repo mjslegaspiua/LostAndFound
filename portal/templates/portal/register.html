@@ -3,7 +3,7 @@
 {% block title %}Register{% endblock %}
 
 {% block content %}
-<div class="row justify-content-center my-4">
+<div class="row justify-content-center align-items-center py-4" style="min-height: calc(100vh - 175px);">
     <div class="col-12 col-sm-10 col-md-8 col-lg-5">
         <div class="portal-card portal-card-accent p-4">
             <div class="mb-4">
@@ -49,7 +49,12 @@
 
                 <div class="mb-3">
                     <label for="id_password1" class="form-label small fw-medium">Password</label>
-                    {{ form.password1 }}
+                    <div class="input-group">
+                        {{ form.password1 }}
+                        <button type="button" class="btn btn-outline-secondary btn-toggle-password" data-toggle-password="id_password1" aria-label="Show password">
+                            <i class="bi bi-eye"></i>
+                        </button>
+                    </div>
                     {% if form.password1.errors %}
                         <div class="text-danger small mt-1">{{ form.password1.errors|join:", " }}</div>
                     {% endif %}
@@ -57,7 +62,12 @@
 
                 <div class="mb-3">
                     <label for="id_password2" class="form-label small fw-medium">Confirm Password</label>
-                    {{ form.password2 }}
+                    <div class="input-group">
+                        {{ form.password2 }}
+                        <button type="button" class="btn btn-outline-secondary btn-toggle-password" data-toggle-password="id_password2" aria-label="Show password">
+                            <i class="bi bi-eye"></i>
+                        </button>
+                    </div>
                     {% if form.password2.errors %}
                         <div class="text-danger small mt-1">{{ form.password2.errors|join:", " }}</div>
                     {% endif %}

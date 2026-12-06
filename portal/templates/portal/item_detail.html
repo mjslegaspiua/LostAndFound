@@ -8,13 +8,20 @@
         <i class="bi bi-arrow-left me-1"></i>Back to Browse Items
     </a>
     {% if can_manage %}
-        <div class="d-flex gap-2">
+        <div class="d-flex flex-wrap gap-2">
+            {% if user.is_staff and item.status != 'RETURNED' %}
+                <a href="{% url 'admin_release_item' item.pk %}" id="btn-release-item" class="btn btn-success btn-sm">
+                    <i class="bi bi-box-arrow-up-right me-1"></i>Release Item
+                </a>
+            {% endif %}
             <a href="{% url 'item_update' item.pk %}" id="btn-edit-item" class="btn btn-outline-primary btn-sm">
                 <i class="bi bi-pencil-square me-1"></i>Edit Item
             </a>
-            <a href="{% url 'item_delete' item.pk %}" id="btn-delete-item" class="btn btn-outline-danger btn-sm">
-                <i class="bi bi-trash me-1"></i>Delete Item
-            </a>
+            {% if can_delete %}
+                <a href="{% url 'item_delete' item.pk %}" id="btn-delete-item" class="btn btn-outline-danger btn-sm">
+                    <i class="bi bi-trash me-1"></i>Delete Item
+                </a>
+            {% endif %}
         </div>
     {% endif %}
 </div>
@@ -96,12 +103,77 @@
                     <p class="small text-secondary mb-0" style="white-space: pre-line;">{{ item.description }}</p>
                 </div>
 
-                <div class="p-3 bg-light border rounded small">
+                <div class="p-3 bg-light border rounded small mb-3">
                     <div class="fw-semibold mb-1" style="color: var(--ua-navy);">
                         <i class="bi bi-shield-lock me-1" style="color: var(--ua-gold);"></i>Verification Prompt
                     </div>
                     <div class="text-secondary">{{ item.verification_hint }}</div>
                 </div>
+
+                {% if user.is_staff %}
+                    <div class="p-3 border rounded small mb-3" style="background-color: #F8FAFC;">
+                        <div class="fw-semibold mb-2" style="color: var(--ua-navy);">
+                            <i class="bi bi-lock me-1" style="color: var(--ua-gold);"></i>Staff Custody &amp; Release Record (Private)
+                        </div>
+                        <div class="row g-2">
+                            <div class="col-sm-6">
+                                <span class="text-muted d-block" style="font-size: 0.74rem;">Storage Location</span>
+                                <span class="fw-medium">{{ item.storage_location|default:"Not assigned" }}</span>
+                            </div>
+                            <div class="col-sm-6">
+                                <span class="text-muted d-block" style="font-size: 0.74rem;">Turned In By</span>
+                                <span class="fw-medium">{{ item.turned_in_by|default:"—" }}</span>
+                            </div>
+                            <div class="col-sm-6">
+                                <span class="text-muted d-block" style="font-size: 0.74rem;">Received By &amp; Time</span>
+                                <span class="fw-medium">
+                                    {% if item.received_by %}{{ item.received_by.username }}{% else %}—{% endif %}
+                                    {% if item.received_at %}({{ item.received_at|date:"M d, Y g:i A" }}){% endif %}
+                                </span>
+                            </div>
+                            <div class="col-sm-6">
+                                <span class="text-muted d-block" style="font-size: 0.74rem;">Released To (Private)</span>
+                                <span class="fw-medium">
+                                    {% if item.released_to_name %}
+                                        {{ item.released_to_name }}{% if item.released_to_id %} [{{ item.released_to_id }}]{% endif %}
+                                    {% else %}
+                                        —
+                                    {% endif %}
+                                </span>
+                            </div>
+                            {% if item.released_at or item.released_by %}
+                                <div class="col-12">
+                                    <span class="text-muted d-block" style="font-size: 0.74rem;">Released By &amp; Time</span>
+                                    <span class="fw-medium">
+                                        {% if item.released_by %}{{ item.released_by.username }}{% else %}—{% endif %}
+                                        {% if item.released_at %}on {{ item.released_at|date:"M d, Y g:i A" }}{% endif %}
+                                    </span>
+                                </div>
+                            {% endif %}
+                        </div>
+                    </div>
+
+                    {% if action_logs %}
+                        <div>
+                            <h2 class="h6 fw-semibold mb-2" style="color: var(--ua-navy);">
+                                <i class="bi bi-clock-history me-1" style="color: var(--ua-gold);"></i>Item Action History
+                            </h2>
+                            <div class="d-flex flex-column gap-2">
+                                {% for log in action_logs %}
+                                    <div class="p-2 border rounded small bg-white">
+                                        <div class="d-flex justify-content-between align-items-center">
+                                            <span class="fw-semibold" style="color: var(--ua-navy);">{{ log.get_action_display }}</span>
+                                            <span class="text-muted" style="font-size: 0.74rem;">{{ log.created_at|date:"M d, Y g:i A" }}</span>
+                                        </div>
+                                        <div class="text-muted" style="font-size: 0.78rem;">
+                                            By <strong>{{ log.actor_username }}</strong>{% if log.summary %} &bull; {{ log.summary }}{% endif %}
+                                        </div>
+                                    </div>
+                                {% endfor %}
+                            </div>
+                        </div>
+                    {% endif %}
+                {% endif %}
             </div>
         </div>
     </div>
@@ -156,13 +228,20 @@
                     <i class="bi bi-hourglass-split me-1"></i>Your claim request is currently pending review.
                 </div>
             {% else %}
-                <form method="post" action="{% url 'item_detail' item.pk %}" class="mb-4" novalidate>
+                <form method="post" action="{% url 'item_detail' item.pk %}" enctype="multipart/form-data" class="mb-4" novalidate>
                     {% csrf_token %}
                     <div class="mb-2">
                         <label for="id_proof_description" class="form-label small fw-medium">Submit Ownership Claim</label>
                         {{ claim_form.proof_description }}
                         {% if claim_form.proof_description.errors %}
                             <div class="text-danger small mt-1">{{ claim_form.proof_description.errors|join:", " }}</div>
+                        {% endif %}
+                    </div>
+                    <div class="mb-3">
+                        <label for="id_proof_image" class="form-label small fw-medium">Supporting Proof Photo (Optional)</label>
+                        {{ claim_form.proof_image }}
+                        {% if claim_form.proof_image.errors %}
+                            <div class="text-danger small mt-1">{{ claim_form.proof_image.errors|join:", " }}</div>
                         {% endif %}
                     </div>
                     <button type="submit" id="btn-submit-claim" class="btn btn-navy btn-sm">
@@ -173,7 +252,7 @@
 
             <div class="border-top pt-3">
                 <h3 class="small fw-semibold text-uppercase text-muted mb-2">
-                    {% if can_manage %}Submitted Claims ({{ claims|length }}){% else %}Your Claim Requests{% endif %}
+                    {% if user.is_staff %}Submitted Claims ({{ claims|length }}){% else %}Your Claim Requests{% endif %}
                 </h3>
 
                 {% if claims %}
@@ -194,12 +273,26 @@
                                     {% endif %}
                                 </div>
                                 <p class="mb-2 text-secondary">{{ claim.proof_description }}</p>
+                                {% if claim.proof_image %}
+                                    <div class="mb-2">
+                                        <a href="{{ claim.proof_image.url }}" target="_blank" rel="noopener">
+                                            <img src="{{ claim.proof_image.url }}" alt="Proof image" class="img-thumbnail" style="max-height: 90px;">
+                                        </a>
+                                    </div>
+                                {% endif %}
+                                {% if claim.reviewed_by or claim.verification_notes %}
+                                    <div class="text-muted mb-2" style="font-size: 0.76rem;">
+                                        {% if claim.reviewed_by %}Reviewed by <strong>{{ claim.reviewed_by.username }}</strong>{% endif %}
+                                        {% if claim.reviewed_at %} on {{ claim.reviewed_at|date:"M d, Y g:i A" }}{% endif %}
+                                        {% if claim.verification_notes %} &mdash; "{{ claim.verification_notes }}"{% endif %}
+                                    </div>
+                                {% endif %}
                                 <div class="d-flex justify-content-between align-items-center">
                                     <span class="text-muted" style="font-size: 0.75rem;">
                                         {{ claim.submitted_at|date:"M d, Y g:i A" }}
                                     </span>
 
-                                    {% if can_manage and claim.status == 'PENDING' %}
+                                    {% if user.is_staff and claim.status == 'PENDING' %}
                                         <div class="d-flex gap-1">
                                             <form method="post" action="{% url 'claim_update_status' claim.pk %}" class="m-0">
                                                 {% csrf_token %}
