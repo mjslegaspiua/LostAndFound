@@ -1,53 +1,97 @@
+import os
 from datetime import timedelta
 
 from django.contrib.auth.models import User
 from django.core.management.base import BaseCommand
 from django.utils import timezone
+from django.utils.crypto import get_random_string
 
-from portal.models import Category, LostFoundItem
+from portal.models import Category, LostFoundItem, UserProfile, set_user_role
 
 
 class Command(BaseCommand):
     help = 'Seeds initial users, categories, and sample Lost & Found items for UA AssumptionFind.'
 
-    def handle(self, *args, **options):
-        # 1. Seed Users
-        admin_user, admin_created = User.objects.get_or_create(
-            username='admin',
-            defaults={
-                'email': 'admin@ua.edu.ph',
-                'first_name': 'UA',
-                'last_name': 'Administrator',
-                'is_staff': True,
-                'is_superuser': True,
-            },
+    def add_arguments(self, parser):
+        parser.add_argument(
+            '--admin-password',
+            dest='admin_password',
+            default=os.environ.get('SEED_ADMIN_PASSWORD', ''),
+            help='Password for the seeded administrator account (or set SEED_ADMIN_PASSWORD).',
         )
-        admin_user.is_staff = True
-        admin_user.is_superuser = True
-        admin_user.set_password('admin123')
-        admin_user.save()
-        self.stdout.write(
-            self.style.SUCCESS(
-                f"{'Created' if admin_created else 'Updated'} admin user: admin"
-            )
+        parser.add_argument(
+            '--clerk-password',
+            dest='clerk_password',
+            default=os.environ.get('SEED_CLERK_PASSWORD', ''),
+            help='Password for the seeded clerk account (or set SEED_CLERK_PASSWORD).',
+        )
+        parser.add_argument(
+            '--student-password',
+            dest='student_password',
+            default=os.environ.get('SEED_STUDENT_PASSWORD', ''),
+            help='Password for the seeded student account (or set SEED_STUDENT_PASSWORD).',
         )
 
-        student_user, student_created = User.objects.get_or_create(
-            username='student1',
+    def _ensure_user(self, *, username, email, first_name, last_name, role, is_superuser, explicit_password):
+        user, created = User.objects.get_or_create(
+            username=username,
             defaults={
-                'email': 'student1@ua.edu.ph',
-                'first_name': 'Juan',
-                'last_name': 'Dela Cruz',
-                'is_staff': False,
-                'is_superuser': False,
+                'email': email,
+                'first_name': first_name,
+                'last_name': last_name,
+                'is_staff': role in (UserProfile.ROLE_ADMINISTRATOR, UserProfile.ROLE_CLERK),
+                'is_superuser': is_superuser,
             },
         )
-        student_user.set_password('student123')
-        student_user.save()
-        self.stdout.write(
-            self.style.SUCCESS(
-                f"{'Created' if student_created else 'Updated'} student user: student1"
-            )
+        if is_superuser and not user.is_superuser:
+            user.is_superuser = True
+            user.is_staff = True
+            user.save(update_fields=['is_superuser', 'is_staff'])
+
+        generated_password = None
+        if explicit_password:
+            user.set_password(explicit_password)
+            user.save(update_fields=['password'])
+        elif created:
+            generated_password = get_random_string(12)
+            user.set_password(generated_password)
+            user.save(update_fields=['password'])
+
+        set_user_role(user, role)
+        status_label = 'Created' if created else 'Verified'
+        msg = f'{status_label} {role.lower()} user: {username}'
+        if generated_password:
+            msg += f' (generated initial password: {generated_password})'
+        self.stdout.write(self.style.SUCCESS(msg))
+        return user
+
+    def handle(self, *args, **options):
+        admin_user = self._ensure_user(
+            username='admin',
+            email='admin@ua.edu.ph',
+            first_name='UA',
+            last_name='Administrator',
+            role=UserProfile.ROLE_ADMINISTRATOR,
+            is_superuser=True,
+            explicit_password=options.get('admin_password', '').strip(),
+        )
+        self._ensure_user(
+            username='clerk1',
+            email='clerk1@ua.edu.ph',
+            first_name='Desk',
+            last_name='Clerk',
+            role=UserProfile.ROLE_CLERK,
+            is_superuser=False,
+            explicit_password=options.get('clerk_password', '').strip(),
+        )
+        student_user = self._ensure_user(
+            username='student1',
+            email='student1@ua.edu.ph',
+            first_name='Juan',
+            last_name='Dela Cruz',
+            role=UserProfile.ROLE_STUDENT,
+            is_superuser=False,
+            explicit_password=options.get('student_password', '').strip(),
         )
 
         # 2. Seed Categories
@@ -171,4 +215,3 @@ class Command(BaseCommand):
                 f'Items created this run: {created_items_count} (Total items: {LostFoundItem.objects.count()}).'
             )
         )
-

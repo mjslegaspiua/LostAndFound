@@ -11,7 +11,7 @@ from django.utils.dateparse import parse_date
 from django.views.decorators.csrf import csrf_exempt
 
 from .audit import compute_item_diff, log_item_action, snapshot_item
-from .models import Category, ItemActionLog, LostFoundItem
+from .models import Category, ItemActionLog, LostFoundItem, is_administrator, is_portal_staff
 
 
 def _authenticate_request(request):
@@ -50,7 +50,15 @@ def _parse_json_body(request):
 
 
 def _serialize_item(item, user=None):
-    return {
+    can_manage = bool(user and (is_portal_staff(user) or item.reported_by_id == user.id))
+    can_delete = bool(
+        user
+        and (
+            is_administrator(user)
+            or (not is_portal_staff(user) and item.reported_by_id == user.id)
+        )
+    )
+    payload = {
         'id': item.pk,
         'tracking_code': item.tracking_code,
         'title': item.title,
@@ -63,15 +71,18 @@ def _serialize_item(item, user=None):
         'location': item.location,
         'date_reported': item.date_reported.isoformat(),
         'description': item.description,
-        'verification_hint': item.verification_hint,
         'image_url': item.image.url if item.image else None,
         'reported_by': item.reported_by.username,
         'reported_by_id': item.reported_by_id,
-        'can_manage': bool(user and (user.is_staff or item.reported_by_id == user.id)),
+        'can_manage': can_manage,
+        'can_delete': can_delete,
         'detail_url': reverse('item_detail', args=[item.pk]),
         'created_at': item.created_at.isoformat(),
         'updated_at': item.updated_at.isoformat(),
     }
+    if user is not None:
+        payload['verification_hint'] = item.verification_hint
+    return payload
 
 
 @csrf_exempt
@@ -207,10 +218,17 @@ def api_item_detail(request, pk):
                 status=401,
             )
 
+        if not (is_portal_staff(user) or item.reported_by_id == user.id):
+            return JsonResponse(
+                {'error': 'You do not have permission to update this item.'},
+                status=403,
+            )
+
         data, error_response = _parse_json_body(request)
         if error_response is not None:
             return error_response
 
+        before = snapshot_item(item)
         valid_statuses = {choice[0] for choice in LostFoundItem.STATUS_CHOICES}
         valid_report_types = {choice[0] for choice in LostFoundItem.REPORT_TYPE_CHOICES}
         errors = {}
@@ -265,7 +283,6 @@ def api_item_detail(request, pk):
                 status=400,
             )
 
-        before = snapshot_item(item)
         item.save()
         after = snapshot_item(item)
         old_diff, new_diff = compute_item_diff(before, after)
@@ -292,7 +309,10 @@ def api_item_detail(request, pk):
                 status=401,
             )
 
-        if not (user.is_staff or item.reported_by_id == user.id):
+        if not (
+            is_administrator(user)
+            or (not is_portal_staff(user) and item.reported_by_id == user.id)
+        ):
             return JsonResponse(
                 {'error': 'You do not have permission to delete this item.'},
                 status=403,

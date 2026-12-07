@@ -157,14 +157,16 @@
                                 <span><i class="bi bi-geo-alt me-1"></i>{{ item.location }}</span>
                                 <div class="d-flex gap-1">
                                     {% if item.status != 'RETURNED' %}
-                                        <button
-                                            type="button"
-                                            class="btn btn-outline-success btn-sm btn-mark-returned"
-                                            data-item-id="{{ item.pk }}"
-                                            data-tracking-code="{{ item.tracking_code }}"
-                                        >
-                                            <i class="bi bi-check2-circle me-1"></i>Mark Returned
-                                        </button>
+                                        {% if is_portal_staff or item.reported_by_id == user.id %}
+                                            <button
+                                                type="button"
+                                                class="btn btn-outline-success btn-sm btn-mark-returned"
+                                                data-item-id="{{ item.pk }}"
+                                                data-tracking-code="{{ item.tracking_code }}"
+                                            >
+                                                <i class="bi bi-check2-circle me-1"></i>Mark Returned
+                                            </button>
+                                        {% endif %}
                                     {% endif %}
                                     <a href="{% url 'item_detail' item.pk %}" class="btn btn-outline-secondary btn-sm">
                                         Details
@@ -285,7 +287,7 @@ document.addEventListener("DOMContentLoaded", function () {
                     <span class="small mt-1">No photo uploaded</span>
                </div>`;
 
-        const markReturnedBtn = item.status !== "RETURNED"
+        const markReturnedBtn = (item.status !== "RETURNED" && item.can_manage)
             ? `<button type="button" class="btn btn-outline-success btn-sm btn-mark-returned" data-item-id="${item.id}" data-tracking-code="${escapeHtml(item.tracking_code)}">
                     <i class="bi bi-check2-circle me-1"></i>Mark Returned
                </button>`
@@ -347,6 +349,8 @@ document.addEventListener("DOMContentLoaded", function () {
         return params;
     }
 
+    const apiItemsBaseUrl = "{% url 'api_items' %}";
+
     async function fetchAndRenderItems() {
         if (activeController) {
             activeController.abort();
@@ -355,7 +359,7 @@ document.addEventListener("DOMContentLoaded", function () {
 
         const params = buildQueryParams();
         const qs = params.toString();
-        const apiUrl = qs ? `/api/items/?${qs}` : "/api/items/";
+        const apiUrl = qs ? `${apiItemsBaseUrl}?${qs}` : apiItemsBaseUrl;
         const browserUrl = qs ? `${window.location.pathname}?${qs}` : window.location.pathname;
         window.history.replaceState(null, "", browserUrl);
         updateClearButtonVisibility();
@@ -437,7 +441,7 @@ document.addEventListener("DOMContentLoaded", function () {
         button.innerHTML = `<span class="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true"></span>Updating...`;
 
         try {
-            const response = await fetch(`/api/items/${itemId}/`, {
+            const response = await fetch(`${apiItemsBaseUrl}${itemId}/`, {
                 method: "PATCH",
                 headers: {
                     "Content-Type": "application/json",

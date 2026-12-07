@@ -9,7 +9,12 @@
     </a>
     {% if can_manage %}
         <div class="d-flex flex-wrap gap-2">
-            {% if user.is_staff and item.status != 'RETURNED' %}
+            {% if is_portal_staff and item.status != 'RETURNED' and not item.received_at %}
+                <a href="{% url 'admin_receive_existing_item' item.pk %}" id="btn-receive-existing-item" class="btn btn-outline-success btn-sm">
+                    <i class="bi bi-box-arrow-in-down me-1"></i>Receive into Storage
+                </a>
+            {% endif %}
+            {% if is_portal_staff and item.status != 'RETURNED' %}
                 <a href="{% url 'admin_release_item' item.pk %}" id="btn-release-item" class="btn btn-success btn-sm">
                     <i class="bi bi-box-arrow-up-right me-1"></i>Release Item
                 </a>
@@ -96,6 +101,18 @@
                             <div class="fw-medium"><i class="bi bi-person me-1"></i>{{ item.reported_by.username }}</div>
                         </div>
                     </div>
+                    <div class="col-sm-6">
+                        <div class="p-2 bg-light border rounded">
+                            <div class="text-muted" style="font-size: 0.75rem;">Record Created</div>
+                            <div class="fw-medium"><i class="bi bi-clock me-1"></i>{{ item.created_at|date:"M d, Y g:i A" }}</div>
+                        </div>
+                    </div>
+                    <div class="col-sm-6">
+                        <div class="p-2 bg-light border rounded">
+                            <div class="text-muted" style="font-size: 0.75rem;">Last Updated</div>
+                            <div class="fw-medium"><i class="bi bi-arrow-repeat me-1"></i>{{ item.updated_at|date:"M d, Y g:i A" }}</div>
+                        </div>
+                    </div>
                 </div>
 
                 <div class="mb-3">
@@ -110,7 +127,7 @@
                     <div class="text-secondary">{{ item.verification_hint }}</div>
                 </div>
 
-                {% if user.is_staff %}
+                {% if is_portal_staff %}
                     <div class="p-3 border rounded small mb-3" style="background-color: #F8FAFC;">
                         <div class="fw-semibold mb-2" style="color: var(--ua-navy);">
                             <i class="bi bi-lock me-1" style="color: var(--ua-gold);"></i>Staff Custody &amp; Release Record (Private)
@@ -168,6 +185,26 @@
                                         <div class="text-muted" style="font-size: 0.78rem;">
                                             By <strong>{{ log.actor_username }}</strong>{% if log.summary %} &bull; {{ log.summary }}{% endif %}
                                         </div>
+                                        {% if log.old_data or log.new_data %}
+                                            <div class="mt-1 pt-1 border-top" style="font-size: 0.74rem;">
+                                                {% if log.old_data %}
+                                                    <div class="text-muted">
+                                                        <span class="badge text-bg-secondary me-1">Old</span>
+                                                        {% for key, val in log.old_data.items %}
+                                                            <span class="me-2"><strong>{{ key }}:</strong> {{ val|default:"—" }}</span>
+                                                        {% endfor %}
+                                                    </div>
+                                                {% endif %}
+                                                {% if log.new_data %}
+                                                    <div class="text-dark mt-1">
+                                                        <span class="badge text-bg-primary me-1">New</span>
+                                                        {% for key, val in log.new_data.items %}
+                                                            <span class="me-2"><strong>{{ key }}:</strong> {{ val|default:"—" }}</span>
+                                                        {% endfor %}
+                                                    </div>
+                                                {% endif %}
+                                            </div>
+                                        {% endif %}
                                     </div>
                                 {% endfor %}
                             </div>
@@ -252,7 +289,7 @@
 
             <div class="border-top pt-3">
                 <h3 class="small fw-semibold text-uppercase text-muted mb-2">
-                    {% if user.is_staff %}Submitted Claims ({{ claims|length }}){% else %}Your Claim Requests{% endif %}
+                    {% if is_portal_staff %}Submitted Claims ({{ claims|length }}){% else %}Your Claim Requests{% endif %}
                 </h3>
 
                 {% if claims %}
@@ -292,18 +329,21 @@
                                         {{ claim.submitted_at|date:"M d, Y g:i A" }}
                                     </span>
 
-                                    {% if user.is_staff and claim.status == 'PENDING' %}
-                                        <div class="d-flex gap-1">
-                                            <form method="post" action="{% url 'claim_update_status' claim.pk %}" class="m-0">
+                                    {% if is_portal_staff and claim.status == 'PENDING' %}
+                                        <div class="d-flex flex-wrap gap-1 justify-content-end">
+                                            <form method="post" action="{% url 'claim_update_status' claim.pk %}" class="d-flex gap-1 m-0">
                                                 {% csrf_token %}
                                                 <input type="hidden" name="status" value="APPROVED">
+                                                <input type="text" name="released_to_id" class="form-control form-control-sm" style="width: 100px;" placeholder="ID (opt)">
+                                                <input type="text" name="verification_notes" class="form-control form-control-sm" style="width: 110px;" placeholder="Notes (opt)">
                                                 <button type="submit" id="btn-approve-claim-{{ claim.pk }}" class="btn btn-success btn-sm">
                                                     <i class="bi bi-check-lg me-1"></i>Approve
                                                 </button>
                                             </form>
-                                            <form method="post" action="{% url 'claim_update_status' claim.pk %}" class="m-0">
+                                            <form method="post" action="{% url 'claim_update_status' claim.pk %}" class="d-flex gap-1 m-0">
                                                 {% csrf_token %}
                                                 <input type="hidden" name="status" value="REJECTED">
+                                                <input type="text" name="verification_notes" class="form-control form-control-sm" style="width: 110px;" placeholder="Reason (opt)">
                                                 <button type="submit" id="btn-reject-claim-{{ claim.pk }}" class="btn btn-outline-danger btn-sm">
                                                     <i class="bi bi-x-lg me-1"></i>Reject
                                                 </button>

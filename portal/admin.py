@@ -1,6 +1,13 @@
 from django.contrib import admin
 
-from .models import Category, ClaimRequest, ItemActionLog, LostFoundItem
+from .models import Category, ClaimRequest, ItemActionLog, LostFoundItem, UserProfile
+
+
+@admin.register(UserProfile)
+class UserProfileAdmin(admin.ModelAdmin):
+    list_display = ('user', 'role')
+    list_filter = ('role',)
+    search_fields = ('user__username', 'user__email')
 
 
 @admin.register(Category)

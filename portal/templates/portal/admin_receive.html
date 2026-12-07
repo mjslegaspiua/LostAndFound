@@ -1,112 +1,155 @@
 {% extends "portal/base.html" %}
 
-{% block title %}Receive Item into Storage{% endblock %}
+{% block title %}{% if existing_item %}Receive {{ existing_item.tracking_code }}{% else %}Receive Item into Storage{% endif %}{% endblock %}
 
 {% block content %}
 <div class="row justify-content-center">
     <div class="col-12 col-lg-8">
         <div class="mb-3">
-            <a href="{% url 'admin_panel' %}?tab=items" class="small text-decoration-none text-muted">
-                <i class="bi bi-arrow-left me-1"></i>Back to Admin Panel
+            <a href="{% if existing_item %}{% url 'item_detail' existing_item.pk %}{% else %}{% url 'admin_panel' %}?tab=items{% endif %}" class="small text-decoration-none text-muted">
+                <i class="bi bi-arrow-left me-1"></i>{% if existing_item %}Back to Item Details{% else %}Back to Admin Panel{% endif %}
             </a>
         </div>
 
         <div class="portal-card portal-card-accent p-4">
             <div class="mb-4">
                 <span class="badge mb-2" style="background-color: var(--ua-gold); color: #0B2545;">Receiving Desk</span>
-                <h1 class="h4 fw-semibold mb-1" style="color: var(--ua-navy);">Register Newly Received Item</h1>
-                <p class="text-muted small mb-0">
-                    Record custody details, storage location, date/time received, and photo identification. A unique tracking ID (<code>UA-LF-XXXX</code>) will be assigned automatically.
-                </p>
+                {% if existing_item %}
+                    <h1 class="h4 fw-semibold mb-1" style="color: var(--ua-navy);">
+                        Receive Reported Item into Storage (<code>{{ existing_item.tracking_code }}</code>)
+                    </h1>
+                    <p class="text-muted small mb-0">
+                        Record physical custody for <strong>{{ existing_item.title }}</strong> ({{ existing_item.category.name }} &bull; {{ existing_item.location }}).
+                    </p>
+                {% else %}
+                    <h1 class="h4 fw-semibold mb-1" style="color: var(--ua-navy);">Register Newly Received Item</h1>
+                    <p class="text-muted small mb-0">
+                        Record custody details, storage location, date/time received, and photo identification. A unique tracking ID (<code>{{ tracking_code_prefix }}XXXX</code>) will be assigned automatically.
+                    </p>
+                {% endif %}
             </div>
 
-            <form method="post" action="{% url 'admin_receive_item' %}" enctype="multipart/form-data" novalidate>
+            <form method="post" action="{% if existing_item %}{% url 'admin_receive_existing_item' existing_item.pk %}{% else %}{% url 'admin_receive_item' %}{% endif %}" enctype="multipart/form-data" novalidate>
                 {% csrf_token %}
 
                 {% if form.non_field_errors %}
                     <div class="alert alert-danger py-2 small">{{ form.non_field_errors }}</div>
                 {% endif %}
 
-                <div class="row g-3">
-                    <div class="col-12">
-                        <label for="{{ form.title.id_for_label }}" class="form-label small fw-medium">Item Title *</label>
-                        {{ form.title }}
-                        {% if form.title.errors %}<div class="text-danger small mt-1">{{ form.title.errors|join:", " }}</div>{% endif %}
-                    </div>
+                {% if existing_item %}
+                    <div class="row g-3">
+                        <div class="col-12 col-md-6">
+                            <label for="id_turned_in_by" class="form-label small fw-medium">Turned In By *</label>
+                            {{ form.turned_in_by }}
+                            {% if form.turned_in_by.errors %}<div class="text-danger small mt-1">{{ form.turned_in_by.errors|join:", " }}</div>{% endif %}
+                        </div>
 
-                    <div class="col-12 col-md-4">
-                        <label for="{{ form.category.id_for_label }}" class="form-label small fw-medium">Category *</label>
-                        {{ form.category }}
-                        {% if form.category.errors %}<div class="text-danger small mt-1">{{ form.category.errors|join:", " }}</div>{% endif %}
-                    </div>
+                        <div class="col-12 col-md-6">
+                            <label for="id_storage_location" class="form-label small fw-medium">Storage Location *</label>
+                            {{ form.storage_location }}
+                            {% if form.storage_location.errors %}<div class="text-danger small mt-1">{{ form.storage_location.errors|join:", " }}</div>{% endif %}
+                        </div>
 
-                    <div class="col-12 col-md-4">
-                        <label for="{{ form.report_type.id_for_label }}" class="form-label small fw-medium">Report Type *</label>
-                        {{ form.report_type }}
-                        {% if form.report_type.errors %}<div class="text-danger small mt-1">{{ form.report_type.errors|join:", " }}</div>{% endif %}
-                    </div>
+                        <div class="col-12 col-md-6">
+                            <label for="id_received_by" class="form-label small fw-medium">Received By (Admin) *</label>
+                            {{ form.received_by }}
+                            {% if form.received_by.errors %}<div class="text-danger small mt-1">{{ form.received_by.errors|join:", " }}</div>{% endif %}
+                        </div>
 
-                    <div class="col-12 col-md-4">
-                        <label for="{{ form.date_reported.id_for_label }}" class="form-label small fw-medium">Date Found *</label>
-                        {{ form.date_reported }}
-                        {% if form.date_reported.errors %}<div class="text-danger small mt-1">{{ form.date_reported.errors|join:", " }}</div>{% endif %}
-                    </div>
+                        <div class="col-12 col-md-6">
+                            <label for="id_received_at" class="form-label small fw-medium">Date &amp; Time Received *</label>
+                            {{ form.received_at }}
+                            {% if form.received_at.errors %}<div class="text-danger small mt-1">{{ form.received_at.errors|join:", " }}</div>{% endif %}
+                        </div>
 
-                    <div class="col-12 col-md-6">
-                        <label for="{{ form.location.id_for_label }}" class="form-label small fw-medium">Campus Location Found *</label>
-                        {{ form.location }}
-                        {% if form.location.errors %}<div class="text-danger small mt-1">{{ form.location.errors|join:", " }}</div>{% endif %}
+                        <div class="col-12">
+                            <label for="id_image" class="form-label small fw-medium">Photographic Identification (Optional)</label>
+                            {{ form.image }}
+                            {% if form.image.errors %}<div class="text-danger small mt-1">{{ form.image.errors|join:", " }}</div>{% endif %}
+                        </div>
                     </div>
+                {% else %}
+                    <div class="row g-3">
+                        <div class="col-12">
+                            <label for="{{ form.title.id_for_label }}" class="form-label small fw-medium">Item Title *</label>
+                            {{ form.title }}
+                            {% if form.title.errors %}<div class="text-danger small mt-1">{{ form.title.errors|join:", " }}</div>{% endif %}
+                        </div>
 
-                    <div class="col-12 col-md-6">
-                        <label for="id_storage_location" class="form-label small fw-medium">Storage Location *</label>
-                        {{ form.storage_location }}
-                        {% if form.storage_location.errors %}<div class="text-danger small mt-1">{{ form.storage_location.errors|join:", " }}</div>{% endif %}
-                    </div>
+                        <div class="col-12 col-md-4">
+                            <label for="{{ form.category.id_for_label }}" class="form-label small fw-medium">Category *</label>
+                            {{ form.category }}
+                            {% if form.category.errors %}<div class="text-danger small mt-1">{{ form.category.errors|join:", " }}</div>{% endif %}
+                        </div>
 
-                    <div class="col-12 col-md-4">
-                        <label for="id_turned_in_by" class="form-label small fw-medium">Turned In By *</label>
-                        {{ form.turned_in_by }}
-                        {% if form.turned_in_by.errors %}<div class="text-danger small mt-1">{{ form.turned_in_by.errors|join:", " }}</div>{% endif %}
-                    </div>
+                        <div class="col-12 col-md-4">
+                            <label for="{{ form.report_type.id_for_label }}" class="form-label small fw-medium">Report Type *</label>
+                            {{ form.report_type }}
+                            {% if form.report_type.errors %}<div class="text-danger small mt-1">{{ form.report_type.errors|join:", " }}</div>{% endif %}
+                        </div>
 
-                    <div class="col-12 col-md-4">
-                        <label for="id_received_by" class="form-label small fw-medium">Received By (Admin) *</label>
-                        {{ form.received_by }}
-                        {% if form.received_by.errors %}<div class="text-danger small mt-1">{{ form.received_by.errors|join:", " }}</div>{% endif %}
-                    </div>
+                        <div class="col-12 col-md-4">
+                            <label for="{{ form.date_reported.id_for_label }}" class="form-label small fw-medium">Date Found *</label>
+                            {{ form.date_reported }}
+                            {% if form.date_reported.errors %}<div class="text-danger small mt-1">{{ form.date_reported.errors|join:", " }}</div>{% endif %}
+                        </div>
 
-                    <div class="col-12 col-md-4">
-                        <label for="id_received_at" class="form-label small fw-medium">Date &amp; Time Received *</label>
-                        {{ form.received_at }}
-                        {% if form.received_at.errors %}<div class="text-danger small mt-1">{{ form.received_at.errors|join:", " }}</div>{% endif %}
-                    </div>
+                        <div class="col-12 col-md-6">
+                            <label for="{{ form.location.id_for_label }}" class="form-label small fw-medium">Campus Location Found *</label>
+                            {{ form.location }}
+                            {% if form.location.errors %}<div class="text-danger small mt-1">{{ form.location.errors|join:", " }}</div>{% endif %}
+                        </div>
 
-                    <div class="col-12">
-                        <label for="{{ form.description.id_for_label }}" class="form-label small fw-medium">Public Description *</label>
-                        {{ form.description }}
-                        {% if form.description.errors %}<div class="text-danger small mt-1">{{ form.description.errors|join:", " }}</div>{% endif %}
-                    </div>
+                        <div class="col-12 col-md-6">
+                            <label for="id_storage_location" class="form-label small fw-medium">Storage Location *</label>
+                            {{ form.storage_location }}
+                            {% if form.storage_location.errors %}<div class="text-danger small mt-1">{{ form.storage_location.errors|join:", " }}</div>{% endif %}
+                        </div>
 
-                    <div class="col-12">
-                        <label for="{{ form.verification_hint.id_for_label }}" class="form-label small fw-medium">Private Verification Prompt *</label>
-                        {{ form.verification_hint }}
-                        {% if form.verification_hint.errors %}<div class="text-danger small mt-1">{{ form.verification_hint.errors|join:", " }}</div>{% endif %}
-                    </div>
+                        <div class="col-12 col-md-4">
+                            <label for="id_turned_in_by" class="form-label small fw-medium">Turned In By *</label>
+                            {{ form.turned_in_by }}
+                            {% if form.turned_in_by.errors %}<div class="text-danger small mt-1">{{ form.turned_in_by.errors|join:", " }}</div>{% endif %}
+                        </div>
 
-                    <div class="col-12">
-                        <label for="{{ form.image.id_for_label }}" class="form-label small fw-medium">Photographic Identification</label>
-                        {{ form.image }}
-                        {% if form.image.errors %}<div class="text-danger small mt-1">{{ form.image.errors|join:", " }}</div>{% endif %}
+                        <div class="col-12 col-md-4">
+                            <label for="id_received_by" class="form-label small fw-medium">Received By (Admin) *</label>
+                            {{ form.received_by }}
+                            {% if form.received_by.errors %}<div class="text-danger small mt-1">{{ form.received_by.errors|join:", " }}</div>{% endif %}
+                        </div>
+
+                        <div class="col-12 col-md-4">
+                            <label for="id_received_at" class="form-label small fw-medium">Date &amp; Time Received *</label>
+                            {{ form.received_at }}
+                            {% if form.received_at.errors %}<div class="text-danger small mt-1">{{ form.received_at.errors|join:", " }}</div>{% endif %}
+                        </div>
+
+                        <div class="col-12">
+                            <label for="{{ form.description.id_for_label }}" class="form-label small fw-medium">Public Description *</label>
+                            {{ form.description }}
+                            {% if form.description.errors %}<div class="text-danger small mt-1">{{ form.description.errors|join:", " }}</div>{% endif %}
+                        </div>
+
+                        <div class="col-12">
+                            <label for="{{ form.verification_hint.id_for_label }}" class="form-label small fw-medium">Private Verification Prompt *</label>
+                            {{ form.verification_hint }}
+                            {% if form.verification_hint.errors %}<div class="text-danger small mt-1">{{ form.verification_hint.errors|join:", " }}</div>{% endif %}
+                        </div>
+
+                        <div class="col-12">
+                            <label for="{{ form.image.id_for_label }}" class="form-label small fw-medium">Photographic Identification</label>
+                            {{ form.image }}
+                            {% if form.image.errors %}<div class="text-danger small mt-1">{{ form.image.errors|join:", " }}</div>{% endif %}
+                        </div>
                     </div>
-                </div>
+                {% endif %}
 
                 <hr class="my-4">
 
                 <div class="d-flex justify-content-end gap-2">
-                    <a href="{% url 'admin_panel' %}?tab=items" class="btn btn-outline-secondary">Cancel</a>
+                    <a href="{% if existing_item %}{% url 'item_detail' existing_item.pk %}{% else %}{% url 'admin_panel' %}?tab=items{% endif %}" class="btn btn-outline-secondary">Cancel</a>
                     <button type="submit" id="btn-register-received" class="btn btn-navy">
-                        <i class="bi bi-box-arrow-in-down me-1"></i>Register &amp; Assign Tracking ID
+                        <i class="bi bi-box-arrow-in-down me-1"></i>{% if existing_item %}Save Custody &amp; Storage Record{% else %}Register &amp; Assign Tracking ID{% endif %}
                     </button>
                 </div>
             </form>

@@ -1,9 +1,11 @@
 from functools import wraps
 
+from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth import login, logout, update_session_auth_hash
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.models import User
+from django.core.paginator import Paginator
 from django.db.models import Case, Count, IntegerField, Q, When
 from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
@@ -19,6 +21,7 @@ from .forms import (
     LoginForm,
     LostFoundItemForm,
     PortalPasswordChangeForm,
+    ReceiveExistingItemForm,
     ReceiveItemForm,
     RegisterForm,
     ReleaseItemForm,
@@ -28,6 +31,11 @@ from .models import (
     ClaimRequest,
     ItemActionLog,
     LostFoundItem,
+    UserProfile,
+    get_user_role,
+    is_administrator,
+    is_portal_staff,
+    set_user_role,
 )
 
 
@@ -43,14 +51,34 @@ def _safe_next_url(request, fallback_url):
 
 
 def staff_required(view_func):
-    """Require an authenticated staff/admin user; redirect students to dashboard."""
+    """Require an authenticated portal staff user (Administrator or Clerk)."""
 
     @login_required
     @wraps(view_func)
     def _wrapped(request, *args, **kwargs):
-        if not request.user.is_staff:
+        if not is_portal_staff(request.user):
             messages.warning(request, 'Admin access is required to view that page.')
             return redirect('dashboard')
+        return view_func(request, *args, **kwargs)
+
+    return _wrapped
+
+
+def admin_only(view_func):
+    """Require an authenticated Administrator (higher tier than Clerk)."""
+
+    @login_required
+    @wraps(view_func)
+    def _wrapped(request, *args, **kwargs):
+        if not is_portal_staff(request.user):
+            messages.warning(request, 'Admin access is required to view that page.')
+            return redirect('dashboard')
+        if not is_administrator(request.user):
+            messages.warning(
+                request,
+                'Administrator permission is required to perform that action.',
+            )
+            return redirect('admin_panel')
         return view_func(request, *args, **kwargs)
 
     return _wrapped
@@ -98,6 +126,7 @@ def register_view(request):
     return render(request, 'portal/register.html', {'form': form})
 
 
+@require_POST
 def logout_view(request):
     if request.user.is_authenticated:
         logout(request)
@@ -113,7 +142,7 @@ def password_change_view(request):
             user = form.save()
             update_session_auth_hash(request, user)
             messages.success(request, 'Your password has been updated successfully.')
-            return redirect('admin_panel' if user.is_staff else 'dashboard')
+            return redirect('admin_panel' if is_portal_staff(user) else 'dashboard')
         messages.error(request, 'Please correct the password errors below.')
     else:
         form = PortalPasswordChangeForm(request.user)
@@ -193,8 +222,17 @@ def public_item_detail(request, pk):
 
 @login_required
 def dashboard(request):
+    recent_limit = getattr(settings, 'DASHBOARD_RECENT_LIMIT', 8)
     context = {
         'total_items': LostFoundItem.objects.count(),
+        'in_storage_items': (
+            LostFoundItem.objects.exclude(status=LostFoundItem.STATUS_RETURNED)
+            .filter(
+                Q(report_type=LostFoundItem.REPORT_TYPE_FOUND)
+                | ~Q(storage_location='')
+            )
+            .count()
+        ),
         'unclaimed_items': LostFoundItem.objects.filter(
             status=LostFoundItem.STATUS_UNCLAIMED
         ).count(),
@@ -204,7 +242,7 @@ def dashboard(request):
         'returned_items': LostFoundItem.objects.filter(
             status=LostFoundItem.STATUS_RETURNED
         ).count(),
-        'recent_items': LostFoundItem.objects.select_related('category', 'reported_by')[:8],
+        'recent_items': LostFoundItem.objects.select_related('category', 'reported_by')[:recent_limit],
     }
     return render(request, 'portal/dashboard.html', context)
 
@@ -288,9 +326,10 @@ def item_detail(request, pk):
         ),
         pk=pk,
     )
-    is_staff = request.user.is_staff
+    is_staff = is_portal_staff(request.user)
+    is_admin = is_administrator(request.user)
     can_manage = is_staff or item.reported_by_id == request.user.id
-    can_delete = can_manage
+    can_delete = is_admin or (not is_staff and item.reported_by_id == request.user.id)
 
     if request.method == 'POST':
         if item.status == LostFoundItem.STATUS_RETURNED:
@@ -354,8 +393,9 @@ def item_detail(request, pk):
         f'{request.build_absolute_uri(request.path)}'
     )
 
+    log_limit = getattr(settings, 'ITEM_DETAIL_LOG_LIMIT', 20)
     action_logs = (
-        item.action_logs.select_related('actor').all()[:20]
+        item.action_logs.select_related('actor').all()[:log_limit]
         if is_staff
         else []
     )
@@ -377,12 +417,14 @@ def item_detail(request, pk):
 @login_required
 def item_update(request, pk):
     item = get_object_or_404(LostFoundItem, pk=pk)
-    if not (request.user.is_staff or item.reported_by_id == request.user.id):
+    if not (is_portal_staff(request.user) or item.reported_by_id == request.user.id):
         messages.warning(request, 'You do not have permission to edit this item.')
         return redirect('item_detail', pk=item.pk)
 
     if request.method == 'POST':
         before = snapshot_item(item)
+        previous_image_name = item.image.name if item.image else ''
+        storage = item.image.storage if item.image else None
         form = LostFoundItemForm(request.POST, request.FILES, instance=item)
         if form.is_valid():
             updated_item = form.save(commit=False)
@@ -391,6 +433,14 @@ def item_update(request, pk):
                     updated_item.image.delete(save=False)
                 updated_item.image = None
             updated_item.save()
+            if (
+                'image' in request.FILES
+                and previous_image_name
+                and storage is not None
+                and updated_item.image
+                and updated_item.image.name != previous_image_name
+            ):
+                storage.delete(previous_image_name)
             after = snapshot_item(updated_item)
             old_diff, new_diff = compute_item_diff(before, after)
             if old_diff or new_diff:
@@ -433,8 +483,17 @@ def item_delete(request, pk):
         LostFoundItem.objects.select_related('category', 'reported_by'),
         pk=pk,
     )
-    if not (request.user.is_staff or item.reported_by_id == request.user.id):
-        messages.warning(request, 'You do not have permission to delete this item.')
+    is_staff = is_portal_staff(request.user)
+    can_delete = is_administrator(request.user) or (
+        not is_staff and item.reported_by_id == request.user.id
+    )
+    if not can_delete:
+        msg = (
+            'Only an Administrator can permanently delete item records.'
+            if is_staff
+            else 'You do not have permission to delete this item.'
+        )
+        messages.warning(request, msg)
         return redirect('item_detail', pk=item.pk)
 
     if request.method == 'POST':
@@ -461,6 +520,23 @@ def item_delete(request, pk):
     return render(request, 'portal/item_confirm_delete.html', {'item': item})
 
 
+def _close_other_pending_claims(item, reviewer, approved_claim=None):
+    """Mark any remaining pending claims on a released item as rejected."""
+    qs = item.claims.filter(status=ClaimRequest.STATUS_PENDING)
+    if approved_claim is not None:
+        qs = qs.exclude(pk=approved_claim.pk)
+    now = timezone.now()
+    for other_claim in qs:
+        other_claim.status = ClaimRequest.STATUS_REJECTED
+        other_claim.reviewed_by = reviewer
+        other_claim.reviewed_at = now
+        if not other_claim.verification_notes:
+            other_claim.verification_notes = 'Item released to verified owner.'
+        other_claim.save(
+            update_fields=['status', 'reviewed_by', 'reviewed_at', 'verification_notes']
+        )
+
+
 @login_required
 @require_POST
 def claim_update_status(request, pk):
@@ -470,7 +546,7 @@ def claim_update_status(request, pk):
     )
     item = claim.item
 
-    if not request.user.is_staff:
+    if not is_portal_staff(request.user):
         messages.warning(request, 'You do not have permission to update this claim.')
         return redirect('item_detail', pk=item.pk)
 
@@ -507,6 +583,7 @@ def claim_update_status(request, pk):
                 'updated_at',
             ]
         )
+        _close_other_pending_claims(item, request.user, approved_claim=claim)
         log_item_action(
             action=ItemActionLog.ACTION_CLAIM_VERIFIED,
             item=item,
@@ -517,6 +594,8 @@ def claim_update_status(request, pk):
                 'claim_status': claim.status,
                 'item_status': item.status,
                 'released_to_name': claimer_name,
+                'released_to_id': claimer_id,
+                'verification_notes': claim.verification_notes,
             },
             summary=f'Approved claim {claim.claim_code} for {claim.claimant.username}; item marked Returned.',
         )
@@ -561,10 +640,21 @@ def claim_update_status(request, pk):
 
 @staff_required
 def admin_panel(request):
+    is_admin = is_administrator(request.user)
+    admin_only_tabs = {'history', 'categories', 'users'}
     valid_tabs = {'overview', 'claims', 'items', 'history', 'categories', 'users'}
     active_tab = (request.GET.get('tab') or 'overview').strip().lower()
     if active_tab not in valid_tabs:
         active_tab = 'overview'
+    if active_tab in admin_only_tabs and not is_admin:
+        messages.warning(
+            request,
+            'Administrator permission is required to access that section.',
+        )
+        return redirect(f"{reverse('admin_panel')}?tab=overview")
+
+    page_size = getattr(settings, 'ADMIN_PAGE_SIZE', 25)
+    overview_limit = getattr(settings, 'ADMIN_OVERVIEW_RECENT_LIMIT', 5)
 
     # Claims queue filtering
     claim_status = (request.GET.get('claim_status') or '').strip().upper()
@@ -603,6 +693,7 @@ def admin_panel(request):
     item_status = (request.GET.get('istatus') or '').strip().upper()
     item_report_type = (request.GET.get('ireport_type') or '').strip().upper()
     item_category = (request.GET.get('icategory') or '').strip()
+    item_in_storage = (request.GET.get('istorage') or '').strip() == '1'
     items_qs = (
         LostFoundItem.objects.select_related(
             'category', 'reported_by', 'received_by', 'released_by'
@@ -633,8 +724,12 @@ def admin_panel(request):
         items_qs = items_qs.filter(category_id=int(item_category))
     else:
         item_category = ''
+    if item_in_storage:
+        items_qs = items_qs.exclude(status=LostFoundItem.STATUS_RETURNED).filter(
+            Q(report_type=LostFoundItem.REPORT_TYPE_FOUND) | ~Q(storage_location='')
+        )
 
-    # Action history filtering
+    # Action history filtering (Administrator only)
     history_query = (request.GET.get('hq') or '').strip()
     history_action = (request.GET.get('haction') or '').strip().upper()
     logs_qs = ItemActionLog.objects.select_related('item', 'actor').all()
@@ -656,11 +751,12 @@ def admin_panel(request):
     # Users with activity counts & role resolution
     user_query = (request.GET.get('uq') or '').strip()
     users_qs = (
-        User.objects.annotate(
+        User.objects.select_related('portal_profile')
+        .annotate(
             reported_count=Count('reported_items', distinct=True),
             claims_count=Count('claims', distinct=True),
         )
-        .order_by('-is_staff', 'username')
+        .order_by('-is_superuser', '-is_staff', 'username')
     )
     if user_query:
         users_qs = users_qs.filter(
@@ -670,11 +766,22 @@ def admin_panel(request):
             | Q(email__icontains=user_query)
         )
 
+    claims_page = Paginator(claims_qs, page_size).get_page(request.GET.get('cpage'))
+    items_page = Paginator(items_qs, page_size).get_page(request.GET.get('ipage'))
+    logs_page = Paginator(logs_qs, page_size).get_page(request.GET.get('hpage'))
+    users_page = Paginator(users_qs, page_size).get_page(request.GET.get('upage'))
+    for account in users_page:
+        account.effective_role = get_user_role(account)
+
+    in_storage_count = (
+        LostFoundItem.objects.exclude(status=LostFoundItem.STATUS_RETURNED)
+        .filter(Q(report_type=LostFoundItem.REPORT_TYPE_FOUND) | ~Q(storage_location=''))
+        .count()
+    )
+
     context = {
         'active_tab': active_tab,
-        'in_storage_items': LostFoundItem.objects.exclude(
-            status=LostFoundItem.STATUS_RETURNED
-        ).count(),
+        'in_storage_items': in_storage_count,
         'total_items': LostFoundItem.objects.count(),
         'unclaimed_items': LostFoundItem.objects.filter(
             status=LostFoundItem.STATUS_UNCLAIMED
@@ -690,33 +797,35 @@ def admin_panel(request):
         ).count(),
         'recently_added_items': LostFoundItem.objects.select_related(
             'category', 'reported_by'
-        ).order_by('-created_at')[:5],
+        ).order_by('-created_at')[:overview_limit],
         'recently_updated_items': LostFoundItem.objects.select_related(
             'category', 'reported_by'
-        ).order_by('-updated_at')[:5],
+        ).order_by('-updated_at')[:overview_limit],
         'total_categories': categories_qs.count(),
         'total_users': User.objects.count(),
         'staff_users_count': User.objects.filter(is_staff=True).count(),
-        'claims': claims_qs,
+        'claims': claims_page,
         'claim_status': claim_status,
         'claim_query': claim_query,
         'claim_status_choices': ClaimRequest.STATUS_CHOICES,
-        'items': items_qs,
+        'items': items_page,
         'item_query': item_query,
         'item_status': item_status,
         'item_report_type': item_report_type,
         'item_category': item_category,
+        'item_in_storage': item_in_storage,
         'item_status_choices': LostFoundItem.STATUS_CHOICES,
         'item_report_type_choices': LostFoundItem.REPORT_TYPE_CHOICES,
-        'action_logs': logs_qs[:100],
+        'action_logs': logs_page,
         'history_query': history_query,
         'history_action': history_action,
         'history_action_choices': ItemActionLog.ACTION_CHOICES,
         'total_logs_count': ItemActionLog.objects.count(),
         'categories': categories_qs,
         'category_form': CategoryForm(),
-        'users': users_qs,
+        'users': users_page,
         'user_query': user_query,
+        'role_choices': UserProfile.ROLE_CHOICES,
     }
     return render(request, 'portal/admin_panel.html', context)
 
@@ -753,6 +862,79 @@ def admin_receive_item(request):
 
 
 @staff_required
+def admin_receive_existing_item(request, pk):
+    """Record receiving custody details for an already-reported item."""
+    item = get_object_or_404(
+        LostFoundItem.objects.select_related('category', 'reported_by', 'received_by'),
+        pk=pk,
+    )
+    if item.status == LostFoundItem.STATUS_RETURNED:
+        messages.warning(request, f'Item {item.tracking_code} has already been returned.')
+        return redirect('item_detail', pk=item.pk)
+
+    if request.method == 'POST':
+        before = snapshot_item(item)
+        form = ReceiveExistingItemForm(
+            request.POST,
+            request.FILES,
+            current_user=request.user,
+        )
+        if form.is_valid():
+            item.turned_in_by = form.cleaned_data['turned_in_by']
+            item.storage_location = form.cleaned_data['storage_location']
+            item.received_at = form.cleaned_data['received_at']
+            item.received_by = form.cleaned_data['received_by']
+            update_fields = [
+                'turned_in_by',
+                'storage_location',
+                'received_at',
+                'received_by',
+                'updated_at',
+            ]
+            if form.cleaned_data.get('image'):
+                if item.image:
+                    item.image.delete(save=False)
+                item.image = form.cleaned_data['image']
+                update_fields.append('image')
+            item.save(update_fields=update_fields)
+            after = snapshot_item(item)
+            old_diff, new_diff = compute_item_diff(before, after)
+            log_item_action(
+                action=ItemActionLog.ACTION_RECEIVED,
+                item=item,
+                actor=request.user,
+                old_data=old_diff,
+                new_data=new_diff or after,
+                summary=(
+                    f'Received into storage ({item.storage_location}) from {item.turned_in_by}; '
+                    f'received by {item.received_by.username if item.received_by else request.user.username}.'
+                ),
+            )
+            messages.success(
+                request,
+                f'Custody details recorded for {item.tracking_code} in {item.storage_location}.',
+            )
+            return redirect('item_detail', pk=item.pk)
+        messages.error(request, 'Please correct the errors below before saving custody details.')
+    else:
+        initial = {
+            'turned_in_by': item.turned_in_by,
+            'storage_location': item.storage_location,
+        }
+        if item.received_at:
+            initial['received_at'] = timezone.localtime(item.received_at).strftime('%Y-%m-%dT%H:%M')
+        if item.received_by_id:
+            initial['received_by'] = item.received_by_id
+        form = ReceiveExistingItemForm(initial=initial, current_user=request.user)
+
+    return render(
+        request,
+        'portal/admin_receive.html',
+        {'form': form, 'existing_item': item},
+    )
+
+
+@staff_required
 def admin_release_item(request, pk):
     item = get_object_or_404(
         LostFoundItem.objects.select_related('category', 'reported_by', 'received_by', 'released_by'),
@@ -767,7 +949,7 @@ def admin_release_item(request, pk):
 
         form = ReleaseItemForm(request.POST, current_user=request.user)
         if form.is_valid():
-            old_status = item.status
+            before = snapshot_item(item)
             item.released_to_name = form.cleaned_data['released_to_name']
             item.released_to_id = form.cleaned_data['released_to_id']
             item.released_at = form.cleaned_data['released_at']
@@ -786,30 +968,35 @@ def admin_release_item(request, pk):
 
             notes = (form.cleaned_data.get('verification_notes') or '').strip()
             selected_claim_id = (request.POST.get('claim_id') or '').strip()
+            linked_claim = None
             if selected_claim_id.isdigit():
-                claim = item.claims.filter(pk=int(selected_claim_id)).first()
-                if claim:
-                    claim.status = ClaimRequest.STATUS_APPROVED
-                    claim.reviewed_by = request.user
-                    claim.reviewed_at = timezone.now()
+                linked_claim = item.claims.filter(pk=int(selected_claim_id)).first()
+                if linked_claim:
+                    linked_claim.status = ClaimRequest.STATUS_APPROVED
+                    linked_claim.reviewed_by = request.user
+                    linked_claim.reviewed_at = timezone.now()
                     if notes:
-                        claim.verification_notes = notes
-                    claim.save(
+                        linked_claim.verification_notes = notes
+                    linked_claim.save(
                         update_fields=['status', 'reviewed_by', 'reviewed_at', 'verification_notes']
                     )
 
+            _close_other_pending_claims(item, request.user, approved_claim=linked_claim)
+
+            after = snapshot_item(item)
+            old_diff, new_diff = compute_item_diff(before, after)
+            new_diff['released_by'] = (
+                item.released_by.username if item.released_by else request.user.username
+            )
+            new_diff['released_at'] = item.released_at.isoformat() if item.released_at else ''
+            if notes:
+                new_diff['verification_notes'] = notes
             log_item_action(
                 action=ItemActionLog.ACTION_RELEASED,
                 item=item,
                 actor=request.user,
-                old_data={'status': old_status},
-                new_data={
-                    'status': item.status,
-                    'released_to_name': item.released_to_name,
-                    'released_to_id': item.released_to_id,
-                    'released_by': item.released_by.username if item.released_by else request.user.username,
-                    'verification_notes': notes,
-                },
+                old_data=old_diff or {'status': before.get('status')},
+                new_data=new_diff,
                 summary=(
                     f'Released item {item.tracking_code} to {item.released_to_name} '
                     f'and removed from public showcase.'
@@ -872,7 +1059,7 @@ def admin_item_status(request, pk):
     return redirect(_safe_next_url(request, fallback))
 
 
-@staff_required
+@admin_only
 @require_POST
 def admin_category_create(request):
     form = CategoryForm(request.POST)
@@ -887,7 +1074,7 @@ def admin_category_create(request):
     return redirect(f"{reverse('admin_panel')}?tab=categories")
 
 
-@staff_required
+@admin_only
 @require_POST
 def admin_category_delete(request, pk):
     category = get_object_or_404(Category, pk=pk)
@@ -904,43 +1091,81 @@ def admin_category_delete(request, pk):
     return redirect(f"{reverse('admin_panel')}?tab=categories")
 
 
-def _toggle_user_flag(request, pk, attr_name, self_error_msg, on_msg, off_msg):
-    """Toggle a boolean User flag while protecting self and superuser accounts."""
-    target_user = get_object_or_404(User, pk=pk)
+def _can_modify_target_user(request, target_user, self_error_msg):
+    """Validate that the acting administrator may alter the target user account."""
     if target_user.pk == request.user.pk:
         messages.warning(request, self_error_msg)
-    elif target_user.is_superuser and not request.user.is_superuser:
+        return False
+    if target_user.is_superuser and not request.user.is_superuser:
         messages.warning(request, 'Only a superuser can modify another superuser account.')
-    else:
-        new_value = not getattr(target_user, attr_name)
-        setattr(target_user, attr_name, new_value)
-        target_user.save(update_fields=[attr_name])
-        msg_template = on_msg if new_value else off_msg
-        messages.success(request, msg_template.format(username=target_user.username))
+        return False
+    return True
+
+
+@admin_only
+@require_POST
+def admin_user_toggle_staff(request, pk):
+    target_user = get_object_or_404(User, pk=pk)
+    if _can_modify_target_user(
+        request,
+        target_user,
+        'You cannot change your own staff status.',
+    ):
+        if is_portal_staff(target_user):
+            set_user_role(target_user, UserProfile.ROLE_STUDENT)
+            messages.success(
+                request,
+                f'User "{target_user.username}" role updated to Student.',
+            )
+        else:
+            set_user_role(target_user, UserProfile.ROLE_CLERK)
+            messages.success(
+                request,
+                f'User "{target_user.username}" role updated to Clerk (Staff).',
+            )
     return redirect(f"{reverse('admin_panel')}?tab=users")
 
 
-@staff_required
+@admin_only
 @require_POST
-def admin_user_toggle_staff(request, pk):
-    return _toggle_user_flag(
+def admin_user_set_role(request, pk):
+    target_user = get_object_or_404(User, pk=pk)
+    new_role = (request.POST.get('role') or '').strip().upper()
+    valid_roles = {choice[0] for choice in UserProfile.ROLE_CHOICES}
+    if new_role not in valid_roles:
+        messages.error(request, 'Invalid role selected.')
+    elif _can_modify_target_user(
         request,
-        pk,
-        attr_name='is_staff',
-        self_error_msg='You cannot change your own staff status.',
-        on_msg='User "{username}" role updated to Admin / Staff.',
-        off_msg='User "{username}" role updated to Student.',
-    )
+        target_user,
+        'You cannot change your own role.',
+    ):
+        if target_user.is_superuser and new_role != UserProfile.ROLE_ADMINISTRATOR:
+            messages.warning(
+                request,
+                'Revoke superuser status in Django Admin before downgrading a superuser role.',
+            )
+        else:
+            profile = set_user_role(target_user, new_role)
+            messages.success(
+                request,
+                f'User "{target_user.username}" role updated to {profile.get_role_display()}.',
+            )
+    return redirect(f"{reverse('admin_panel')}?tab=users")
 
 
-@staff_required
+@admin_only
 @require_POST
 def admin_user_toggle_active(request, pk):
-    return _toggle_user_flag(
+    target_user = get_object_or_404(User, pk=pk)
+    if _can_modify_target_user(
         request,
-        pk,
-        attr_name='is_active',
-        self_error_msg='You cannot deactivate your own account.',
-        on_msg='User "{username}" has been activated.',
-        off_msg='User "{username}" has been deactivated.',
-    )
+        target_user,
+        'You cannot deactivate your own account.',
+    ):
+        target_user.is_active = not target_user.is_active
+        target_user.save(update_fields=['is_active'])
+        if target_user.is_active:
+            messages.success(request, f'User "{target_user.username}" has been activated.')
+        else:
+            messages.success(request, f'User "{target_user.username}" has been deactivated.')
+    return redirect(f"{reverse('admin_panel')}?tab=users")

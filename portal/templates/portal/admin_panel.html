@@ -38,7 +38,9 @@
 <div class="d-flex flex-wrap justify-content-between align-items-center mb-4 gap-2">
     <div>
         <div class="d-flex align-items-center gap-2 mb-1">
-            <span class="badge" style="background-color: var(--ua-gold); color: #0B2545;">Admin Console</span>
+            <span class="badge" style="background-color: var(--ua-gold); color: #0B2545;">
+                {% if is_administrator %}Admin Console{% else %}Clerk Console{% endif %}
+            </span>
             <h1 class="h4 fw-semibold mb-0" style="color: var(--ua-navy);">Campus Lost &amp; Found Admin Panel</h1>
         </div>
         <p class="text-muted small mb-0">
@@ -56,61 +58,71 @@
         <a href="{% url 'password_change' %}" class="btn btn-outline-secondary btn-sm">
             <i class="bi bi-key me-1"></i>Change Password
         </a>
-        <a href="{% url 'admin:index' %}" class="btn btn-outline-dark btn-sm">
-            <i class="bi bi-gear me-1"></i>Django Admin
-        </a>
+        {% if is_administrator %}
+            <a href="{% url 'admin:index' %}" class="btn btn-outline-dark btn-sm">
+                <i class="bi bi-gear me-1"></i>Django Admin
+            </a>
+        {% endif %}
     </div>
 </div>
 
 <!-- Admin Dashboard KPI Row (2.1) -->
 <div class="row g-3 mb-4">
     <div class="col-12 col-sm-6 col-lg-3">
-        <div class="portal-card kpi-border-gold p-3 h-100">
-            <div class="d-flex justify-content-between align-items-start">
-                <div>
-                    <div class="text-muted small fw-medium">Items in Storage</div>
-                    <div class="h3 fw-bold mb-0 mt-1" style="color: var(--ua-navy);">{{ in_storage_items }}</div>
-                    <div class="text-muted" style="font-size: 0.76rem;">{{ unclaimed_items }} unclaimed &bull; {{ pending_claims_count }} pending claims</div>
+        <a href="{% url 'admin_panel' %}?tab=items&amp;istorage=1" class="text-decoration-none d-block h-100">
+            <div class="portal-card kpi-border-gold p-3 h-100">
+                <div class="d-flex justify-content-between align-items-start">
+                    <div>
+                        <div class="text-muted small fw-medium">Items in Storage</div>
+                        <div class="h3 fw-bold mb-0 mt-1" style="color: var(--ua-navy);">{{ in_storage_items }}</div>
+                        <div class="text-muted" style="font-size: 0.76rem;">{{ unclaimed_items }} unclaimed &bull; {{ pending_claims_count }} pending claims</div>
+                    </div>
+                    <i class="bi bi-archive fs-4" style="color: var(--ua-gold);"></i>
                 </div>
-                <i class="bi bi-archive fs-4" style="color: var(--ua-gold);"></i>
             </div>
-        </div>
+        </a>
     </div>
     <div class="col-12 col-sm-6 col-lg-3">
-        <div class="portal-card kpi-border-navy p-3 h-100">
-            <div class="d-flex justify-content-between align-items-start">
-                <div>
-                    <div class="text-muted small fw-medium">Total Reported</div>
-                    <div class="h3 fw-bold mb-0 mt-1" style="color: var(--ua-navy);">{{ total_items }}</div>
-                    <div class="text-muted" style="font-size: 0.76rem;">All campus lost &amp; found records</div>
+        <a href="{% url 'admin_panel' %}?tab=items" class="text-decoration-none d-block h-100">
+            <div class="portal-card kpi-border-navy p-3 h-100">
+                <div class="d-flex justify-content-between align-items-start">
+                    <div>
+                        <div class="text-muted small fw-medium">Total Reported</div>
+                        <div class="h3 fw-bold mb-0 mt-1" style="color: var(--ua-navy);">{{ total_items }}</div>
+                        <div class="text-muted" style="font-size: 0.76rem;">All campus lost &amp; found records</div>
+                    </div>
+                    <i class="bi bi-box-seam fs-4 text-secondary opacity-75"></i>
                 </div>
-                <i class="bi bi-box-seam fs-4 text-secondary opacity-75"></i>
             </div>
-        </div>
+        </a>
     </div>
     <div class="col-12 col-sm-6 col-lg-3">
-        <div class="portal-card kpi-border-green p-3 h-100">
-            <div class="d-flex justify-content-between align-items-start">
-                <div>
-                    <div class="text-muted small fw-medium">Total Returned</div>
-                    <div class="h3 fw-bold mb-0 mt-1" style="color: var(--ua-navy);">{{ returned_items }}</div>
-                    <div class="text-muted" style="font-size: 0.76rem;">{{ approved_claims_count }} approved claims</div>
+        <a href="{% url 'admin_panel' %}?tab=items&amp;istatus=RETURNED" class="text-decoration-none d-block h-100">
+            <div class="portal-card kpi-border-green p-3 h-100">
+                <div class="d-flex justify-content-between align-items-start">
+                    <div>
+                        <div class="text-muted small fw-medium">Total Returned</div>
+                        <div class="h3 fw-bold mb-0 mt-1" style="color: var(--ua-navy);">{{ returned_items }}</div>
+                        <div class="text-muted" style="font-size: 0.76rem;">{{ approved_claims_count }} approved claims</div>
+                    </div>
+                    <i class="bi bi-patch-check fs-4 text-success opacity-75"></i>
                 </div>
-                <i class="bi bi-patch-check fs-4 text-success opacity-75"></i>
             </div>
-        </div>
+        </a>
     </div>
     <div class="col-12 col-sm-6 col-lg-3">
-        <div class="portal-card kpi-border-blue p-3 h-100">
-            <div class="d-flex justify-content-between align-items-start">
-                <div>
-                    <div class="text-muted small fw-medium">Unclaimed Items</div>
-                    <div class="h3 fw-bold mb-0 mt-1" style="color: var(--ua-navy);">{{ unclaimed_items }}</div>
-                    <div class="text-muted" style="font-size: 0.76rem;">{{ total_users }} accounts &bull; {{ total_categories }} categories</div>
+        <a href="{% url 'admin_panel' %}?tab=items&amp;istatus=UNCLAIMED" class="text-decoration-none d-block h-100">
+            <div class="portal-card kpi-border-blue p-3 h-100">
+                <div class="d-flex justify-content-between align-items-start">
+                    <div>
+                        <div class="text-muted small fw-medium">Unclaimed Items</div>
+                        <div class="h3 fw-bold mb-0 mt-1" style="color: var(--ua-navy);">{{ unclaimed_items }}</div>
+                        <div class="text-muted" style="font-size: 0.76rem;">{{ total_users }} accounts &bull; {{ total_categories }} categories</div>
+                    </div>
+                    <i class="bi bi-exclamation-circle fs-4 text-primary opacity-75"></i>
                 </div>
-                <i class="bi bi-exclamation-circle fs-4 text-primary opacity-75"></i>
             </div>
-        </div>
+        </a>
     </div>
 </div>
 
@@ -135,24 +147,26 @@
             <span class="badge {% if active_tab == 'items' %}bg-light text-dark{% else %}text-bg-secondary{% endif %} ms-1">{{ total_items }}</span>
         </a>
     </li>
-    <li class="nav-item">
-        <a id="tab-history" class="nav-link {% if active_tab == 'history' %}active{% endif %}" href="{% url 'admin_panel' %}?tab=history">
-            <i class="bi bi-clock-history me-1"></i>Action History
-            <span class="badge {% if active_tab == 'history' %}bg-light text-dark{% else %}text-bg-secondary{% endif %} ms-1">{{ total_logs_count }}</span>
-        </a>
-    </li>
-    <li class="nav-item">
-        <a id="tab-categories" class="nav-link {% if active_tab == 'categories' %}active{% endif %}" href="{% url 'admin_panel' %}?tab=categories">
-            <i class="bi bi-tags me-1"></i>Categories
-            <span class="badge {% if active_tab == 'categories' %}bg-light text-dark{% else %}text-bg-secondary{% endif %} ms-1">{{ total_categories }}</span>
-        </a>
-    </li>
-    <li class="nav-item">
-        <a id="tab-users" class="nav-link {% if active_tab == 'users' %}active{% endif %}" href="{% url 'admin_panel' %}?tab=users">
-            <i class="bi bi-people me-1"></i>Users
-            <span class="badge {% if active_tab == 'users' %}bg-light text-dark{% else %}text-bg-secondary{% endif %} ms-1">{{ total_users }}</span>
-        </a>
-    </li>
+    {% if is_administrator %}
+        <li class="nav-item">
+            <a id="tab-history" class="nav-link {% if active_tab == 'history' %}active{% endif %}" href="{% url 'admin_panel' %}?tab=history">
+                <i class="bi bi-clock-history me-1"></i>Action History
+                <span class="badge {% if active_tab == 'history' %}bg-light text-dark{% else %}text-bg-secondary{% endif %} ms-1">{{ total_logs_count }}</span>
+            </a>
+        </li>
+        <li class="nav-item">
+            <a id="tab-categories" class="nav-link {% if active_tab == 'categories' %}active{% endif %}" href="{% url 'admin_panel' %}?tab=categories">
+                <i class="bi bi-tags me-1"></i>Categories
+                <span class="badge {% if active_tab == 'categories' %}bg-light text-dark{% else %}text-bg-secondary{% endif %} ms-1">{{ total_categories }}</span>
+            </a>
+        </li>
+        <li class="nav-item">
+            <a id="tab-users" class="nav-link {% if active_tab == 'users' %}active{% endif %}" href="{% url 'admin_panel' %}?tab=users">
+                <i class="bi bi-people me-1"></i>Users
+                <span class="badge {% if active_tab == 'users' %}bg-light text-dark{% else %}text-bg-secondary{% endif %} ms-1">{{ total_users }}</span>
+            </a>
+        </li>
+    {% endif %}
 </ul>
 
 {% if active_tab == 'overview' %}
@@ -211,7 +225,9 @@
                     <h2 class="h6 fw-semibold mb-0" style="color: var(--ua-navy);">
                         <i class="bi bi-arrow-repeat me-1" style="color: var(--ua-gold);"></i>Recently Updated Records
                     </h2>
-                    <a href="{% url 'admin_panel' %}?tab=history" class="small text-decoration-none" style="color: var(--ua-navy);">Action history</a>
+                    <a href="{% if is_administrator %}{% url 'admin_panel' %}?tab=history{% else %}{% url 'admin_panel' %}?tab=items{% endif %}" class="small text-decoration-none" style="color: var(--ua-navy);">
+                        {% if is_administrator %}Action history{% else %}View all{% endif %}
+                    </a>
                 </div>
                 <div class="table-responsive">
                     <table class="table table-hover align-middle mb-0 small">
@@ -231,6 +247,15 @@
                                         <a href="{% url 'item_detail' item.pk %}" class="fw-medium text-decoration-none" style="color: var(--ua-navy);">
                                             {{ item.title }}
                                         </a>
+                                        <div style="font-size: 0.74rem;">
+                                            {% if item.status == 'RETURNED' %}
+                                                <span class="badge text-bg-success">Returned</span>
+                                            {% elif item.status == 'PENDING' %}
+                                                <span class="badge text-bg-warning text-dark">Pending</span>
+                                            {% else %}
+                                                <span class="badge text-bg-light border text-dark">Unclaimed</span>
+                                            {% endif %}
+                                        </div>
                                     </td>
                                     <td class="text-muted">{{ item.updated_at|date:"M d, Y g:i A" }}</td>
                                     <td class="text-end">
@@ -337,7 +362,7 @@
                                 {% endif %}
                                 {% if claim.reviewed_by %}
                                     <div class="text-muted mt-1" style="font-size: 0.72rem;">
-                                        By {{ claim.reviewed_by.username }}
+                                        By {{ claim.reviewed_by.username }}{% if claim.reviewed_at %} &bull; {{ claim.reviewed_at|date:"M d, Y" }}{% endif %}
                                     </div>
                                 {% endif %}
                             </td>
@@ -345,11 +370,12 @@
                             <td class="text-end">
                                 {% if claim.status == 'PENDING' %}
                                     <div class="d-flex flex-column gap-1 align-items-end">
-                                        <form method="post" action="{% url 'claim_update_status' claim.pk %}" class="d-flex gap-1 m-0">
+                                        <form method="post" action="{% url 'claim_update_status' claim.pk %}" class="d-flex flex-wrap gap-1 m-0 justify-content-end">
                                             {% csrf_token %}
                                             <input type="hidden" name="status" value="APPROVED">
                                             <input type="hidden" name="next" value="{{ request.get_full_path }}">
-                                            <input type="text" name="released_to_id" class="form-control form-control-sm" style="width: 115px;" placeholder="Claimer ID (opt)">
+                                            <input type="text" name="released_to_id" class="form-control form-control-sm" style="width: 105px;" placeholder="Claimer ID (opt)">
+                                            <input type="text" name="verification_notes" class="form-control form-control-sm" style="width: 110px;" placeholder="Notes (opt)">
                                             <button type="submit" id="admin-approve-claim-{{ claim.pk }}" class="btn btn-success btn-sm">
                                                 <i class="bi bi-check-lg me-1"></i>Approve
                                             </button>
@@ -381,6 +407,19 @@
                 </tbody>
             </table>
         </div>
+        {% if claims.has_other_pages %}
+            <div class="d-flex justify-content-between align-items-center mt-3 pt-2 border-top small">
+                <span class="text-muted">Page {{ claims.number }} of {{ claims.paginator.num_pages }}</span>
+                <div class="d-flex gap-1">
+                    {% if claims.has_previous %}
+                        <a href="?tab=claims&amp;cq={{ claim_query|urlencode }}&amp;claim_status={{ claim_status|urlencode }}&amp;cpage={{ claims.previous_page_number }}" class="btn btn-outline-secondary btn-sm">Previous</a>
+                    {% endif %}
+                    {% if claims.has_next %}
+                        <a href="?tab=claims&amp;cq={{ claim_query|urlencode }}&amp;claim_status={{ claim_status|urlencode }}&amp;cpage={{ claims.next_page_number }}" class="btn btn-outline-secondary btn-sm">Next</a>
+                    {% endif %}
+                </div>
+            </div>
+        {% endif %}
     </div>
 
 {% elif active_tab == 'items' %}
@@ -422,7 +461,7 @@
                         {% endfor %}
                     </select>
                     <button type="submit" class="btn btn-navy btn-sm">Filter</button>
-                    {% if item_query or item_category or item_report_type or item_status %}
+                    {% if item_query or item_category or item_report_type or item_status or item_in_storage %}
                         <a href="{% url 'admin_panel' %}?tab=items" class="btn btn-outline-secondary btn-sm">Reset</a>
                     {% endif %}
                 </form>
@@ -493,6 +532,11 @@
                             </td>
                             <td class="text-end">
                                 <div class="d-inline-flex gap-1">
+                                    {% if item.status != 'RETURNED' and not item.received_at %}
+                                        <a href="{% url 'admin_receive_existing_item' item.pk %}" class="btn btn-outline-primary btn-sm" title="Receive into Storage">
+                                            <i class="bi bi-box-arrow-in-down"></i>
+                                        </a>
+                                    {% endif %}
                                     {% if item.status != 'RETURNED' %}
                                         <a href="{% url 'admin_release_item' item.pk %}" class="btn btn-outline-success btn-sm" title="Release Item">
                                             <i class="bi bi-box-arrow-up-right"></i>
@@ -504,9 +548,11 @@
                                     <a href="{% url 'item_update' item.pk %}" class="btn btn-outline-primary btn-sm" title="Edit">
                                         <i class="bi bi-pencil-square"></i>
                                     </a>
-                                    <a href="{% url 'item_delete' item.pk %}" class="btn btn-outline-danger btn-sm" title="Delete">
-                                        <i class="bi bi-trash"></i>
-                                    </a>
+                                    {% if is_administrator %}
+                                        <a href="{% url 'item_delete' item.pk %}" class="btn btn-outline-danger btn-sm" title="Delete">
+                                            <i class="bi bi-trash"></i>
+                                        </a>
+                                    {% endif %}
                                 </div>
                             </td>
                         </tr>
@@ -520,6 +566,19 @@
                 </tbody>
             </table>
         </div>
+        {% if items.has_other_pages %}
+            <div class="d-flex justify-content-between align-items-center mt-3 pt-2 border-top small">
+                <span class="text-muted">Page {{ items.number }} of {{ items.paginator.num_pages }}</span>
+                <div class="d-flex gap-1">
+                    {% if items.has_previous %}
+                        <a href="?tab=items&amp;iq={{ item_query|urlencode }}&amp;icategory={{ item_category|urlencode }}&amp;ireport_type={{ item_report_type|urlencode }}&amp;istatus={{ item_status|urlencode }}{% if item_in_storage %}&amp;istorage=1{% endif %}&amp;ipage={{ items.previous_page_number }}" class="btn btn-outline-secondary btn-sm">Previous</a>
+                    {% endif %}
+                    {% if items.has_next %}
+                        <a href="?tab=items&amp;iq={{ item_query|urlencode }}&amp;icategory={{ item_category|urlencode }}&amp;ireport_type={{ item_report_type|urlencode }}&amp;istatus={{ item_status|urlencode }}{% if item_in_storage %}&amp;istorage=1{% endif %}&amp;ipage={{ items.next_page_number }}" class="btn btn-outline-secondary btn-sm">Next</a>
+                    {% endif %}
+                </div>
+            </div>
+        {% endif %}
     </div>
 
 {% elif active_tab == 'history' %}
@@ -611,6 +670,19 @@
                 </tbody>
             </table>
         </div>
+        {% if action_logs.has_other_pages %}
+            <div class="d-flex justify-content-between align-items-center mt-3 pt-2 border-top small">
+                <span class="text-muted">Page {{ action_logs.number }} of {{ action_logs.paginator.num_pages }}</span>
+                <div class="d-flex gap-1">
+                    {% if action_logs.has_previous %}
+                        <a href="?tab=history&amp;hq={{ history_query|urlencode }}&amp;haction={{ history_action|urlencode }}&amp;hpage={{ action_logs.previous_page_number }}" class="btn btn-outline-secondary btn-sm">Previous</a>
+                    {% endif %}
+                    {% if action_logs.has_next %}
+                        <a href="?tab=history&amp;hq={{ history_query|urlencode }}&amp;haction={{ history_action|urlencode }}&amp;hpage={{ action_logs.next_page_number }}" class="btn btn-outline-secondary btn-sm">Next</a>
+                    {% endif %}
+                </div>
+            </div>
+        {% endif %}
     </div>
 
 {% elif active_tab == 'categories' %}
@@ -739,10 +811,10 @@
                             </td>
                             <td class="text-muted">{{ account.email|default:"—" }}</td>
                             <td>
-                                {% if account.is_superuser %}
-                                    <span class="badge bg-warning text-dark">Superuser</span>
-                                {% elif account.is_staff %}
-                                    <span class="badge text-bg-primary">Admin / Staff</span>
+                                {% if account.effective_role == 'ADMINISTRATOR' %}
+                                    <span class="badge bg-warning text-dark">Administrator</span>
+                                {% elif account.effective_role == 'CLERK' %}
+                                    <span class="badge text-bg-info text-dark">Clerk</span>
                                 {% else %}
                                     <span class="badge text-bg-light border text-dark">Student</span>
                                 {% endif %}
@@ -764,12 +836,14 @@
                                 {% elif account.is_superuser and not user.is_superuser %}
                                     <span class="text-muted" style="font-size: 0.76rem;">Protected</span>
                                 {% else %}
-                                    <div class="d-inline-flex gap-1">
-                                        <form method="post" action="{% url 'admin_user_toggle_staff' account.pk %}" class="m-0">
+                                    <div class="d-inline-flex gap-1 align-items-center">
+                                        <form method="post" action="{% url 'admin_user_set_role' account.pk %}" class="d-flex gap-1 m-0">
                                             {% csrf_token %}
-                                            <button type="submit" id="btn-toggle-staff-{{ account.pk }}" class="btn btn-outline-primary btn-sm">
-                                                {% if account.is_staff %}Make Student{% else %}Make Admin{% endif %}
-                                            </button>
+                                            <select name="role" id="select-role-{{ account.pk }}" class="form-select form-select-sm" style="width: auto;" onchange="this.form.submit()">
+                                                {% for role_val, role_label in role_choices %}
+                                                    <option value="{{ role_val }}" {% if account.effective_role == role_val %}selected{% endif %}>{{ role_label }}</option>
+                                                {% endfor %}
+                                            </select>
                                         </form>
                                         <form method="post" action="{% url 'admin_user_toggle_active' account.pk %}" class="m-0">
                                             {% csrf_token %}
@@ -789,6 +863,19 @@
                 </tbody>
             </table>
         </div>
+        {% if users.has_other_pages %}
+            <div class="d-flex justify-content-between align-items-center mt-3 pt-2 border-top small">
+                <span class="text-muted">Page {{ users.number }} of {{ users.paginator.num_pages }}</span>
+                <div class="d-flex gap-1">
+                    {% if users.has_previous %}
+                        <a href="?tab=users&amp;uq={{ user_query|urlencode }}&amp;upage={{ users.previous_page_number }}" class="btn btn-outline-secondary btn-sm">Previous</a>
+                    {% endif %}
+                    {% if users.has_next %}
+                        <a href="?tab=users&amp;uq={{ user_query|urlencode }}&amp;upage={{ users.next_page_number }}" class="btn btn-outline-secondary btn-sm">Next</a>
+                    {% endif %}
+                </div>
+            </div>
+        {% endif %}
     </div>
 {% endif %}
 {% endblock %}

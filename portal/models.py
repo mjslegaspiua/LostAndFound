@@ -1,5 +1,96 @@
+from django.conf import settings
 from django.contrib.auth.models import User
 from django.db import models
+
+
+def _generate_sequential_code(model_cls, field_name, prefix):
+    """Generate the next zero-padded sequential code for a given model field and prefix."""
+    existing_codes = model_cls.objects.filter(
+        **{f'{field_name}__startswith': prefix}
+    ).values_list(field_name, flat=True)
+    max_num = 0
+    for code in existing_codes:
+        suffix = code.removeprefix(prefix)
+        if suffix.isdigit():
+            max_num = max(max_num, int(suffix))
+    return f'{prefix}{max_num + 1:04d}'
+
+
+class UserProfile(models.Model):
+    ROLE_ADMINISTRATOR = 'ADMINISTRATOR'
+    ROLE_CLERK = 'CLERK'
+    ROLE_STUDENT = 'STUDENT'
+    ROLE_CHOICES = [
+        (ROLE_ADMINISTRATOR, 'Administrator'),
+        (ROLE_CLERK, 'Clerk'),
+        (ROLE_STUDENT, 'Student'),
+    ]
+
+    user = models.OneToOneField(
+        User,
+        on_delete=models.CASCADE,
+        related_name='portal_profile',
+    )
+    role = models.CharField(
+        max_length=20,
+        choices=ROLE_CHOICES,
+        default=ROLE_STUDENT,
+    )
+
+    def __str__(self):
+        return f'{self.user.username} ({self.get_role_display()})'
+
+
+def get_user_role(user):
+    """Resolve effective RBAC role for a user, honoring superuser and staff flags."""
+    if not user or not getattr(user, 'is_authenticated', False):
+        return 'ANONYMOUS'
+    if user.is_superuser:
+        return UserProfile.ROLE_ADMINISTRATOR
+    profile = getattr(user, 'portal_profile', None)
+    if profile is not None:
+        if user.is_staff and profile.role == UserProfile.ROLE_STUDENT:
+            return UserProfile.ROLE_CLERK
+        if not user.is_staff and profile.role in (
+            UserProfile.ROLE_ADMINISTRATOR,
+            UserProfile.ROLE_CLERK,
+        ):
+            return UserProfile.ROLE_STUDENT
+        return profile.role
+    if user.is_staff:
+        return UserProfile.ROLE_CLERK
+    return UserProfile.ROLE_STUDENT
+
+
+def is_administrator(user):
+    return get_user_role(user) == UserProfile.ROLE_ADMINISTRATOR
+
+
+def is_clerk(user):
+    return get_user_role(user) == UserProfile.ROLE_CLERK
+
+
+def is_portal_staff(user):
+    return get_user_role(user) in (
+        UserProfile.ROLE_ADMINISTRATOR,
+        UserProfile.ROLE_CLERK,
+    )
+
+
+def set_user_role(user, role):
+    """Persist RBAC role on UserProfile and keep User.is_staff synchronized."""
+    valid_roles = {choice[0] for choice in UserProfile.ROLE_CHOICES}
+    if role not in valid_roles:
+        raise ValueError(f'Unsupported role: {role}')
+    profile, _ = UserProfile.objects.get_or_create(user=user, defaults={'role': role})
+    if profile.role != role:
+        profile.role = role
+        profile.save(update_fields=['role'])
+    should_be_staff = role in (UserProfile.ROLE_ADMINISTRATOR, UserProfile.ROLE_CLERK)
+    if user.is_staff != should_be_staff and not user.is_superuser:
+        user.is_staff = should_be_staff
+        user.save(update_fields=['is_staff'])
+    return profile
 
 
 class Category(models.Model):
@@ -84,15 +175,12 @@ class LostFoundItem(models.Model):
 
     def save(self, *args, **kwargs):
         if not self.tracking_code:
-            existing_codes = LostFoundItem.objects.filter(
-                tracking_code__startswith='UA-LF-'
-            ).values_list('tracking_code', flat=True)
-            max_num = 0
-            for code in existing_codes:
-                suffix = code.removeprefix('UA-LF-')
-                if suffix.isdigit():
-                    max_num = max(max_num, int(suffix))
-            self.tracking_code = f'UA-LF-{max_num + 1:04d}'
+            prefix = getattr(settings, 'TRACKING_CODE_PREFIX', 'UA-LF-')
+            self.tracking_code = _generate_sequential_code(
+                LostFoundItem,
+                'tracking_code',
+                prefix,
+            )
         super().save(*args, **kwargs)
 
     def __str__(self):
@@ -143,15 +231,12 @@ class ClaimRequest(models.Model):
 
     def save(self, *args, **kwargs):
         if not self.claim_code:
-            existing_codes = ClaimRequest.objects.filter(
-                claim_code__startswith='CLM-'
-            ).values_list('claim_code', flat=True)
-            max_num = 0
-            for code in existing_codes:
-                suffix = code.removeprefix('CLM-')
-                if suffix.isdigit():
-                    max_num = max(max_num, int(suffix))
-            self.claim_code = f'CLM-{max_num + 1:04d}'
+            prefix = getattr(settings, 'CLAIM_CODE_PREFIX', 'CLM-')
+            self.claim_code = _generate_sequential_code(
+                ClaimRequest,
+                'claim_code',
+                prefix,
+            )
         super().save(*args, **kwargs)
 
     def __str__(self):

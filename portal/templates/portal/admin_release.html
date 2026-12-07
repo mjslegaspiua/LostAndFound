@@ -41,6 +41,13 @@
                                     <span class="badge text-bg-secondary">{{ claim.get_status_display }}</span>
                                 </div>
                                 <div class="text-secondary mt-1">{{ claim.proof_description }}</div>
+                                {% if claim.proof_image %}
+                                    <div class="mt-2">
+                                        <a href="{{ claim.proof_image.url }}" target="_blank" rel="noopener" class="small text-decoration-none">
+                                            <i class="bi bi-image me-1"></i>View Proof Photo
+                                        </a>
+                                    </div>
+                                {% endif %}
                             </div>
                         {% endfor %}
                     </div>

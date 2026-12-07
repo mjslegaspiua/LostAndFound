@@ -4,7 +4,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{% block title %}UA ASSUMPTIONFIND{% endblock %} | University of the Assumption</title>
+    <title>{% block title %}{{ site_name }}{% endblock %} | {{ institution_name }}</title>
 
     <!-- Google Font: Inter -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -269,7 +269,7 @@
         <div class="container">
             <a class="navbar-brand d-flex align-items-center gap-2" href="{% url 'dashboard' %}">
                 <i class="bi bi-shield-check"></i>
-                <span>UA ASSUMPTIONFIND</span>
+                <span>{{ site_name }}</span>
             </a>
 
             <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#uaNavbarContent" aria-controls="uaNavbarContent" aria-expanded="false" aria-label="Toggle navigation">
@@ -299,9 +299,9 @@
                                 <i class="bi bi-plus-circle me-1"></i>Report Item
                             </a>
                         </li>
-                        {% if user.is_staff %}
+                        {% if is_portal_staff %}
                             <li class="nav-item">
-                                <a id="nav-admin-panel" class="nav-link {% if request.resolver_match.url_name == 'admin_panel' or request.resolver_match.url_name == 'admin_receive_item' or request.resolver_match.url_name == 'admin_release_item' %}active{% endif %}" href="{% url 'admin_panel' %}">
+                                <a id="nav-admin-panel" class="nav-link {% if request.resolver_match.url_name == 'admin_panel' or request.resolver_match.url_name == 'admin_receive_item' or request.resolver_match.url_name == 'admin_receive_existing_item' or request.resolver_match.url_name == 'admin_release_item' %}active{% endif %}" href="{% url 'admin_panel' %}">
                                     <i class="bi bi-shield-lock me-1" style="color: var(--ua-gold);"></i>Admin Panel
                                 </a>
                             </li>
@@ -314,8 +314,10 @@
                         <span class="text-light small d-flex align-items-center gap-1 me-1">
                             <i class="bi bi-person-circle"></i>
                             <span>{{ user.username }}</span>
-                            {% if user.is_staff %}
+                            {% if is_administrator %}
                                 <span class="badge bg-warning text-dark ms-1">Admin</span>
+                            {% elif is_clerk %}
+                                <span class="badge text-bg-info text-dark ms-1">Clerk</span>
                             {% endif %}
                         </span>
                         <a href="{% url 'password_change' %}" id="nav-change-password" class="btn btn-outline-light btn-sm" title="Change Password">
@@ -362,7 +364,7 @@
 
     <footer class="ua-footer py-3 mt-auto">
         <div class="container text-center">
-            UA ASSUMPTIONFIND &bull; University of the Assumption &bull; C-PEITEL2B
+            {{ site_name }} &bull; {{ institution_name }} &bull; {{ course_code }}
         </div>
     </footer>
 

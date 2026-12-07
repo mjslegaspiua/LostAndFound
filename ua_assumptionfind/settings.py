@@ -15,6 +15,7 @@ from pathlib import Path
 
 import dj_database_url
 from django.contrib.messages import constants as message_constants
+from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
@@ -26,14 +27,16 @@ load_dotenv(BASE_DIR / '.env')
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/5.2/howto/deployment/checklist/
 
-# SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = os.environ.get(
-    'SECRET_KEY',
-    'django-insecure-r$9&+&p_@ngshhtxa5y5*vt*y8p)iy7&_+u=#mo()q3zub=fi_',
-)
-
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = os.environ.get('DEBUG', 'True').strip().lower() in ('1', 'true', 'yes', 'on')
+
+# SECURITY WARNING: keep the secret key used in production secret!
+SECRET_KEY = os.environ.get('SECRET_KEY', '').strip()
+if not SECRET_KEY:
+    if DEBUG:
+        SECRET_KEY = 'django-insecure-local-dev-only-key'
+    else:
+        raise ImproperlyConfigured('SECRET_KEY environment variable must be set when DEBUG is False.')
 
 ALLOWED_HOSTS = [
     host.strip()
@@ -143,9 +146,9 @@ AUTH_PASSWORD_VALIDATORS = [
 # Internationalization
 # https://docs.djangoproject.com/en/5.2/topics/i18n/
 
-LANGUAGE_CODE = 'en-us'
+LANGUAGE_CODE = os.environ.get('LANGUAGE_CODE', 'en-us')
 
-TIME_ZONE = 'UTC'
+TIME_ZONE = os.environ.get('TIME_ZONE', 'Asia/Manila')
 
 USE_I18N = True
 
@@ -184,6 +187,18 @@ SESSION_IDLE_TIMEOUT = int(os.environ.get('SESSION_IDLE_TIMEOUT', '1800'))
 SESSION_COOKIE_AGE = SESSION_IDLE_TIMEOUT
 SESSION_SAVE_EVERY_REQUEST = True
 SESSION_EXPIRE_AT_BROWSER_CLOSE = True
+
+# Configurable portal settings
+PORTAL_SITE_NAME = os.environ.get('PORTAL_SITE_NAME', 'UA ASSUMPTIONFIND')
+PORTAL_INSTITUTION_NAME = os.environ.get('PORTAL_INSTITUTION_NAME', 'University of the Assumption')
+PORTAL_COURSE_CODE = os.environ.get('PORTAL_COURSE_CODE', 'C-PEITEL2B')
+TRACKING_CODE_PREFIX = os.environ.get('TRACKING_CODE_PREFIX', 'UA-LF-')
+CLAIM_CODE_PREFIX = os.environ.get('CLAIM_CODE_PREFIX', 'CLM-')
+MAX_UPLOAD_IMAGE_MB = int(os.environ.get('MAX_UPLOAD_IMAGE_MB', '5'))
+ADMIN_PAGE_SIZE = int(os.environ.get('ADMIN_PAGE_SIZE', '25'))
+DASHBOARD_RECENT_LIMIT = int(os.environ.get('DASHBOARD_RECENT_LIMIT', '8'))
+ADMIN_OVERVIEW_RECENT_LIMIT = int(os.environ.get('ADMIN_OVERVIEW_RECENT_LIMIT', '5'))
+ITEM_DETAIL_LOG_LIMIT = int(os.environ.get('ITEM_DETAIL_LOG_LIMIT', '20'))
 
 MESSAGE_TAGS = {
     message_constants.DEBUG: 'secondary',

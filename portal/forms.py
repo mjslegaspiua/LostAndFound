@@ -1,9 +1,34 @@
 from django import forms
+from django.conf import settings
 from django.contrib.auth.forms import AuthenticationForm, PasswordChangeForm, UserCreationForm
 from django.contrib.auth.models import User
 from django.utils import timezone
 
 from .models import Category, ClaimRequest, LostFoundItem
+
+
+def _clean_min_length(value, min_len, message):
+    cleaned = (value or '').strip()
+    if len(cleaned) < min_len:
+        raise forms.ValidationError(message)
+    return cleaned
+
+
+def _validate_past_or_today(date_value):
+    if date_value and date_value > timezone.localdate():
+        raise forms.ValidationError('Date reported cannot be in the future.')
+    return date_value
+
+
+def _validate_image_size(image, label='Image'):
+    max_mb = getattr(settings, 'MAX_UPLOAD_IMAGE_MB', 5)
+    if image and hasattr(image, 'size') and image.size > max_mb * 1024 * 1024:
+        raise forms.ValidationError(f'{label} file size must not exceed {max_mb} MB.')
+    return image
+
+
+def _active_staff_queryset():
+    return User.objects.filter(is_staff=True, is_active=True).order_by('username')
 
 
 class LoginForm(AuthenticationForm):
@@ -162,7 +187,7 @@ class LostFoundItemForm(forms.ModelForm):
                     'placeholder': 'Question or detail only the real owner would know',
                 }
             ),
-            'image': forms.ClearableFileInput(
+            'image': forms.FileInput(
                 attrs={
                     'class': 'form-control',
                     'accept': 'image/*',
@@ -183,40 +208,38 @@ class LostFoundItemForm(forms.ModelForm):
         )
 
     def clean_title(self):
-        title = (self.cleaned_data.get('title') or '').strip()
-        if len(title) < 3:
-            raise forms.ValidationError('Item title must be at least 3 characters long.')
-        return title
+        return _clean_min_length(
+            self.cleaned_data.get('title'),
+            3,
+            'Item title must be at least 3 characters long.',
+        )
 
     def clean_location(self):
-        location = (self.cleaned_data.get('location') or '').strip()
-        if len(location) < 2:
-            raise forms.ValidationError('Please enter a valid campus location.')
-        return location
+        return _clean_min_length(
+            self.cleaned_data.get('location'),
+            2,
+            'Please enter a valid campus location.',
+        )
 
     def clean_date_reported(self):
-        date_reported = self.cleaned_data.get('date_reported')
-        if date_reported and date_reported > timezone.localdate():
-            raise forms.ValidationError('Date reported cannot be in the future.')
-        return date_reported
+        return _validate_past_or_today(self.cleaned_data.get('date_reported'))
 
     def clean_description(self):
-        description = (self.cleaned_data.get('description') or '').strip()
-        if len(description) < 10:
-            raise forms.ValidationError('Please provide at least 10 characters describing the item.')
-        return description
+        return _clean_min_length(
+            self.cleaned_data.get('description'),
+            10,
+            'Please provide at least 10 characters describing the item.',
+        )
 
     def clean_verification_hint(self):
-        hint = (self.cleaned_data.get('verification_hint') or '').strip()
-        if len(hint) < 5:
-            raise forms.ValidationError('Verification hint must be at least 5 characters long.')
-        return hint
+        return _clean_min_length(
+            self.cleaned_data.get('verification_hint'),
+            5,
+            'Verification hint must be at least 5 characters long.',
+        )
 
     def clean_image(self):
-        image = self.cleaned_data.get('image')
-        if image and hasattr(image, 'size') and image.size > 5 * 1024 * 1024:
-            raise forms.ValidationError('Image file size must not exceed 5 MB.')
-        return image
+        return _validate_image_size(self.cleaned_data.get('image'), label='Image')
 
 
 class ClaimRequestForm(forms.ModelForm):
@@ -246,18 +269,14 @@ class ClaimRequestForm(forms.ModelForm):
         }
 
     def clean_proof_description(self):
-        proof = (self.cleaned_data.get('proof_description') or '').strip()
-        if len(proof) < 10:
-            raise forms.ValidationError(
-                'Please provide at least 10 characters explaining your proof of ownership.'
-            )
-        return proof
+        return _clean_min_length(
+            self.cleaned_data.get('proof_description'),
+            10,
+            'Please provide at least 10 characters explaining your proof of ownership.',
+        )
 
     def clean_proof_image(self):
-        image = self.cleaned_data.get('proof_image')
-        if image and hasattr(image, 'size') and image.size > 5 * 1024 * 1024:
-            raise forms.ValidationError('Proof image file size must not exceed 5 MB.')
-        return image
+        return _validate_image_size(self.cleaned_data.get('proof_image'), label='Proof image')
 
 
 class ReceiveItemForm(forms.ModelForm):
@@ -275,7 +294,7 @@ class ReceiveItemForm(forms.ModelForm):
     )
     received_by = forms.ModelChoiceField(
         label='Receiving Admin',
-        queryset=User.objects.filter(is_staff=True, is_active=True).order_by('username'),
+        queryset=_active_staff_queryset(),
         widget=forms.Select(attrs={'id': 'id_received_by', 'class': 'form-select'}),
     )
 
@@ -341,29 +360,134 @@ class ReceiveItemForm(forms.ModelForm):
         current_user = kwargs.pop('current_user', None)
         super().__init__(*args, **kwargs)
         self.fields['category'].empty_label = 'Select a category'
+        self.fields['received_by'].queryset = _active_staff_queryset()
         self.fields['report_type'].initial = LostFoundItem.REPORT_TYPE_FOUND
         self.fields['date_reported'].initial = timezone.localdate()
         self.fields['received_at'].initial = timezone.localtime().strftime('%Y-%m-%dT%H:%M')
         if current_user and current_user.is_staff:
             self.fields['received_by'].initial = current_user.pk
 
+    def clean_title(self):
+        return _clean_min_length(
+            self.cleaned_data.get('title'),
+            3,
+            'Item title must be at least 3 characters long.',
+        )
+
+    def clean_location(self):
+        return _clean_min_length(
+            self.cleaned_data.get('location'),
+            2,
+            'Please enter a valid campus location.',
+        )
+
     def clean_turned_in_by(self):
-        val = (self.cleaned_data.get('turned_in_by') or '').strip()
-        if len(val) < 2:
-            raise forms.ValidationError('Please record who turned in the item.')
-        return val
+        return _clean_min_length(
+            self.cleaned_data.get('turned_in_by'),
+            2,
+            'Please record who turned in the item.',
+        )
 
     def clean_storage_location(self):
-        val = (self.cleaned_data.get('storage_location') or '').strip()
-        if len(val) < 2:
-            raise forms.ValidationError('Please specify the storage location.')
-        return val
+        return _clean_min_length(
+            self.cleaned_data.get('storage_location'),
+            2,
+            'Please specify the storage location.',
+        )
 
     def clean_date_reported(self):
-        date_reported = self.cleaned_data.get('date_reported')
-        if date_reported and date_reported > timezone.localdate():
-            raise forms.ValidationError('Date reported cannot be in the future.')
-        return date_reported
+        return _validate_past_or_today(self.cleaned_data.get('date_reported'))
+
+    def clean_description(self):
+        return _clean_min_length(
+            self.cleaned_data.get('description'),
+            10,
+            'Please provide at least 10 characters describing the item.',
+        )
+
+    def clean_verification_hint(self):
+        return _clean_min_length(
+            self.cleaned_data.get('verification_hint'),
+            5,
+            'Verification hint must be at least 5 characters long.',
+        )
+
+    def clean_image(self):
+        return _validate_image_size(self.cleaned_data.get('image'), label='Image')
+
+
+class ReceiveExistingItemForm(forms.Form):
+    """Record receiving/custody details for an item that was previously reported."""
+
+    turned_in_by = forms.CharField(
+        label='Turned In By',
+        max_length=150,
+        widget=forms.TextInput(
+            attrs={
+                'id': 'id_turned_in_by',
+                'class': 'form-control',
+                'placeholder': 'Name or ID of finder / guard / person turning it in',
+            }
+        ),
+    )
+    storage_location = forms.CharField(
+        label='Storage Location',
+        max_length=150,
+        widget=forms.TextInput(
+            attrs={
+                'id': 'id_storage_location',
+                'class': 'form-control',
+                'placeholder': 'e.g. OSA Storage Shelf B-2',
+            }
+        ),
+    )
+    received_at = forms.DateTimeField(
+        label='Date & Time Received',
+        input_formats=['%Y-%m-%dT%H:%M', '%Y-%m-%d %H:%M:%S', '%Y-%m-%d %H:%M'],
+        widget=forms.DateTimeInput(
+            format='%Y-%m-%dT%H:%M',
+            attrs={
+                'id': 'id_received_at',
+                'class': 'form-control',
+                'type': 'datetime-local',
+            },
+        ),
+    )
+    received_by = forms.ModelChoiceField(
+        label='Receiving Admin',
+        queryset=_active_staff_queryset(),
+        widget=forms.Select(attrs={'id': 'id_received_by', 'class': 'form-select'}),
+    )
+    image = forms.ImageField(
+        label='Photographic Identification (Optional)',
+        required=False,
+        widget=forms.FileInput(attrs={'id': 'id_image', 'class': 'form-control', 'accept': 'image/*'}),
+    )
+
+    def __init__(self, *args, **kwargs):
+        current_user = kwargs.pop('current_user', None)
+        super().__init__(*args, **kwargs)
+        self.fields['received_by'].queryset = _active_staff_queryset()
+        self.fields['received_at'].initial = timezone.localtime().strftime('%Y-%m-%dT%H:%M')
+        if current_user and current_user.is_staff:
+            self.fields['received_by'].initial = current_user.pk
+
+    def clean_turned_in_by(self):
+        return _clean_min_length(
+            self.cleaned_data.get('turned_in_by'),
+            2,
+            'Please record who turned in the item.',
+        )
+
+    def clean_storage_location(self):
+        return _clean_min_length(
+            self.cleaned_data.get('storage_location'),
+            2,
+            'Please specify the storage location.',
+        )
+
+    def clean_image(self):
+        return _validate_image_size(self.cleaned_data.get('image'), label='Image')
 
 
 class ReleaseItemForm(forms.Form):
@@ -403,7 +527,7 @@ class ReleaseItemForm(forms.Form):
     )
     released_by = forms.ModelChoiceField(
         label='Releasing Admin',
-        queryset=User.objects.filter(is_staff=True, is_active=True).order_by('username'),
+        queryset=_active_staff_queryset(),
         widget=forms.Select(attrs={'id': 'id_released_by', 'class': 'form-select'}),
     )
     verification_notes = forms.CharField(
@@ -422,21 +546,24 @@ class ReleaseItemForm(forms.Form):
     def __init__(self, *args, **kwargs):
         current_user = kwargs.pop('current_user', None)
         super().__init__(*args, **kwargs)
+        self.fields['released_by'].queryset = _active_staff_queryset()
         self.fields['released_at'].initial = timezone.localtime().strftime('%Y-%m-%dT%H:%M')
         if current_user and current_user.is_staff:
             self.fields['released_by'].initial = current_user.pk
 
     def clean_released_to_name(self):
-        val = (self.cleaned_data.get('released_to_name') or '').strip()
-        if len(val) < 2:
-            raise forms.ValidationError('Please enter the claimer full name.')
-        return val
+        return _clean_min_length(
+            self.cleaned_data.get('released_to_name'),
+            2,
+            'Please enter the claimer full name.',
+        )
 
     def clean_released_to_id(self):
-        val = (self.cleaned_data.get('released_to_id') or '').strip()
-        if len(val) < 2:
-            raise forms.ValidationError('Please enter the claimer ID number.')
-        return val
+        return _clean_min_length(
+            self.cleaned_data.get('released_to_id'),
+            2,
+            'Please enter the claimer ID number.',
+        )
 
 
 class PortalPasswordChangeForm(PasswordChangeForm):

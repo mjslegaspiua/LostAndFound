@@ -8,7 +8,7 @@ from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
-from .models import Category, ClaimRequest, ItemActionLog, LostFoundItem
+from .models import Category, ClaimRequest, ItemActionLog, LostFoundItem, UserProfile, set_user_role
 
 
 class AuthenticationTests(TestCase):
@@ -27,21 +27,23 @@ class AuthenticationTests(TestCase):
             'id="id_username"',
             'id="id_password"',
             'id="btn-login"',
-            'admin123',
-            'student123',
             '@keyframes fadeUp',
             '.portal-card',
             'UA ASSUMPTIONFIND',
             'C-PEITEL2B',
         ]:
             self.assertIn(token, html)
+        self.assertNotIn('admin123', html)
+        self.assertNotIn('student123', html)
 
     def test_register_page_renders_required_elements(self):
         response = self.client.get(reverse('register'))
         self.assertEqual(response.status_code, 200)
         html = response.content.decode()
-        for token in ['id="id_username"', 'id="btn-register"', 'admin123', 'student123']:
+        for token in ['id="id_username"', 'id="btn-register"']:
             self.assertIn(token, html)
+        self.assertNotIn('admin123', html)
+        self.assertNotIn('student123', html)
 
     def test_invalid_login_shows_error_alert(self):
         response = self.client.post(
@@ -816,3 +818,130 @@ class AdminPanelTests(TestCase):
         history_page = self.client.get(reverse('admin_panel'), {'tab': 'history'})
         self.assertEqual(history_page.status_code, 200)
         self.assertContains(history_page, tracking_code)
+
+    def test_clerk_rbac_permissions_and_admin_set_role(self):
+        clerk = User.objects.create_user(
+            username='clerk1',
+            password='clerk123',
+            is_staff=True,
+        )
+        set_user_role(clerk, UserProfile.ROLE_CLERK)
+
+        # Clerk can access operational tabs & receive existing item
+        self.client.force_login(clerk)
+        for tab in ['overview', 'claims', 'items']:
+            resp = self.client.get(reverse('admin_panel'), {'tab': tab})
+            self.assertEqual(resp.status_code, 200)
+
+        # Clerk is blocked from administrator-only tabs and actions
+        for restricted_tab in ['history', 'categories', 'users']:
+            resp = self.client.get(reverse('admin_panel'), {'tab': restricted_tab}, follow=True)
+            self.assertRedirects(resp, f"{reverse('admin_panel')}?tab=overview")
+            self.assertContains(resp, 'Administrator permission is required')
+
+        cat_block = self.client.post(
+            reverse('admin_category_create'),
+            {'name': 'Clerk Blocked Category'},
+            follow=True,
+        )
+        self.assertRedirects(cat_block, reverse('admin_panel'))
+        self.assertFalse(Category.objects.filter(name='Clerk Blocked Category').exists())
+
+        del_block = self.client.post(reverse('item_delete', args=[self.item.pk]), follow=True)
+        self.assertRedirects(del_block, reverse('item_detail', args=[self.item.pk]))
+        self.assertContains(del_block, 'Only an Administrator can permanently delete')
+        self.assertTrue(LostFoundItem.objects.filter(pk=self.item.pk).exists())
+
+        # Clerk CAN record custody for an existing reported item
+        rx_existing = self.client.post(
+            reverse('admin_receive_existing_item', args=[self.item.pk]),
+            {
+                'turned_in_by': 'Guard Cruz',
+                'storage_location': 'Desk Shelf C-1',
+                'received_at': timezone.localtime().strftime('%Y-%m-%dT%H:%M'),
+                'received_by': clerk.pk,
+            },
+            follow=True,
+        )
+        self.assertRedirects(rx_existing, reverse('item_detail', args=[self.item.pk]))
+        self.item.refresh_from_db()
+        self.assertEqual(self.item.storage_location, 'Desk Shelf C-1')
+        self.assertEqual(self.item.turned_in_by, 'Guard Cruz')
+        self.assertEqual(self.item.received_by, clerk)
+        self.assertTrue(
+            ItemActionLog.objects.filter(
+                item=self.item,
+                action=ItemActionLog.ACTION_RECEIVED,
+            ).exists()
+        )
+
+        # Administrator can explicitly assign Clerk -> Administrator -> Student
+        self.client.force_login(self.admin)
+        promote = self.client.post(
+            reverse('admin_user_set_role', args=[clerk.pk]),
+            {'role': UserProfile.ROLE_ADMINISTRATOR},
+            follow=True,
+        )
+        self.assertRedirects(promote, f"{reverse('admin_panel')}?tab=users")
+        clerk.refresh_from_db()
+        self.assertEqual(clerk.portal_profile.role, UserProfile.ROLE_ADMINISTRATOR)
+        self.assertTrue(clerk.is_staff)
+
+        demote = self.client.post(
+            reverse('admin_user_set_role', args=[clerk.pk]),
+            {'role': UserProfile.ROLE_STUDENT},
+            follow=True,
+        )
+        self.assertRedirects(demote, f"{reverse('admin_panel')}?tab=users")
+        clerk.refresh_from_db()
+        self.assertEqual(clerk.portal_profile.role, UserProfile.ROLE_STUDENT)
+        self.assertFalse(clerk.is_staff)
+
+    def test_approving_claim_closes_other_pending_claims(self):
+        other_user = User.objects.create_user(username='student2', password='student123')
+        second_claim = ClaimRequest.objects.create(
+            item=self.item,
+            claimant=other_user,
+            proof_description='Trying to claim the same keyboard as student2.',
+        )
+        self.client.force_login(self.admin)
+        self.client.post(
+            reverse('claim_update_status', args=[self.claim.pk]),
+            {'status': 'APPROVED', 'verification_notes': 'Verified serial and keycap.'},
+        )
+        self.claim.refresh_from_db()
+        second_claim.refresh_from_db()
+        self.assertEqual(self.claim.status, ClaimRequest.STATUS_APPROVED)
+        self.assertEqual(second_claim.status, ClaimRequest.STATUS_REJECTED)
+        self.assertEqual(second_claim.verification_notes, 'Item released to verified owner.')
+
+    def test_api_patch_permission_audit_log_and_hint_privacy(self):
+        # Unauthenticated GET should NOT leak verification_hint
+        anon_get = self.client.get(reverse('api_item_detail', args=[self.item.pk]))
+        self.assertEqual(anon_get.status_code, 200)
+        self.assertNotIn('verification_hint', anon_get.json())
+
+        # Unrelated student gets 403 on PATCH
+        self.client.force_login(self.student)
+        forbidden_patch = self.client.patch(
+            reverse('api_item_detail', args=[self.item.pk]),
+            data=json.dumps({'status': 'RETURNED'}),
+            content_type='application/json',
+        )
+        self.assertEqual(forbidden_patch.status_code, 403)
+
+        # Staff PATCH logs accurate old_data and new_data in ItemActionLog
+        self.client.force_login(self.admin)
+        ok_patch = self.client.patch(
+            reverse('api_item_detail', args=[self.item.pk]),
+            data=json.dumps({'status': 'RETURNED'}),
+            content_type='application/json',
+        )
+        self.assertEqual(ok_patch.status_code, 200)
+        log = ItemActionLog.objects.filter(
+            item=self.item,
+            action=ItemActionLog.ACTION_STATUS_CHANGED,
+        ).first()
+        self.assertIsNotNone(log)
+        self.assertEqual(log.old_data.get('status'), LostFoundItem.STATUS_PENDING)
+        self.assertEqual(log.new_data.get('status'), LostFoundItem.STATUS_RETURNED)
